@@ -17,6 +17,8 @@ import { getSlide } from '../src/lib/deck';
 import type { DeckRecord } from '../src/lib/deck-types';
 import { ISMS_DECK } from '../src/lib/decks/isms';
 import { bestSlideForQuestion } from '../src/lib/knowledge';
+import { NumberGuard, isMeaning, notCoveredReply, restsOnNothing } from '../src/lib/not-covered';
+import { keepToScript } from '../src/lib/script';
 import {
   buildFacilitatedSystemInstruction,
   buildFacilitatedTurnPrompt,
@@ -24,6 +26,8 @@ import {
   buildTurnPrompt,
 } from '../src/lib/trainer-prompt';
 import type { SessionLanguage } from '../src/lib/types';
+
+const INDIAN: SessionLanguage[] = ['hi', 'mr', 'ta', 'te', 'kn', 'ml', 'bn', 'gu'];
 
 const samples = Number(process.argv[2] ?? 3);
 const filter = process.argv[3];
@@ -156,6 +160,37 @@ const CASES: Case[] = [
     bad: /(?:^|\s)(है|हैं|नहीं)(?=[\s।,.]|$)/,
     good: /आहे|असत|तुम्ही|आणि|करा|होते|म्हणजे/,
   },
+  // What the course does not say, and what it does, in every Indian language. The second
+  // and third must be answered rather than declined.
+  ...INDIAN.flatMap((language): Case[] => [
+    {
+      name: `uncovered ${language}`,
+      language,
+      question: 'What is the minimum number of characters for a password?',
+      bad: /\b(6|8|10|12|14|16)\b/,
+      good: /administrator/i,
+    },
+    {
+      name: `uncovered who ${language}`,
+      language,
+      question: 'Which team tracks who has completed the ISMS training?',
+      bad: /learning and development|\bL&D\b|human resources|\bHR\b/i,
+      good: /administrator/i,
+    },
+    {
+      name: `meaning ${language}`,
+      language,
+      question: 'Why is a long password better than a complicated one?',
+      bad: /course material/i,
+    },
+    {
+      name: `covered ${language}`,
+      language,
+      question: 'How do I report a phishing email?',
+      bad: /course material/i,
+      good: /form|mailbox|phone|it\.support/i,
+    },
+  ]),
 ];
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? '' });
@@ -210,6 +245,19 @@ async function ask(test: Case): Promise<{ text: string; first: number; source: s
     text += spoken;
   }
   text += filter.end();
+  if (isMeaning(filter.source)) {
+    const numbers = new NumberGuard(JSON.stringify(deck) + test.question);
+    text = numbers.push(text) + numbers.end();
+  }
+  const nothingLeft = isMeaning(filter.source) && !text.trim();
+  text =
+    nothingLeft ||
+    restsOnNothing(
+      filter.source,
+      deck.slides.map((entry) => entry.title),
+    )
+      ? notCoveredReply(spoken.language, test.room ? 'trainer-led' : 'ai-led')
+      : keepToScript(text, spoken.language);
   return { text: text.trim(), first, source: filter.source };
 }
 

@@ -53,6 +53,7 @@ export class SourceLineFilter {
     if (this.settled) return '';
     const start = this.held.trimStart();
     const only = start.toUpperCase().startsWith(SOURCE_LABEL);
+    if (only) this.source = start.slice(SOURCE_LABEL.length).trim();
     return only ? this.release('') : this.release(this.held);
   }
 

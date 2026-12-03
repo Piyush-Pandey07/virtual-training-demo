@@ -486,8 +486,9 @@ describe('the trainer speaking each OpenAI language', () => {
       // Changed on 19 November 2026 for one added rule only: the trainer refers people on
       // in the words it is given, with no department put in front (UAT dry run).
       // Reverting that one line reproduces 3628410e...
-      // Changed on 3 December 2026 for D-16, D-17 and the answer rules of the UAT list.
-      '5ddbccc3b10f27d3d162901d78ffba9546b34d2b2f4d98e888fc4f5f733818f5',
+      // Changed on 3 December 2026 for D-16, D-17 and the answer rules of the UAT list, and
+      // again the same day for the "meaning" source line.
+      'a5dad2cc3996da69ba721e24130b4f2a7755f347a89af319e09c6760c5a472d6',
     );
   });
 });
