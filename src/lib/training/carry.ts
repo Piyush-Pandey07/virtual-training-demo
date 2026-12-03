@@ -23,6 +23,7 @@
 
 import 'server-only';
 
+import { recordFailure } from '../failures/devlog';
 import type { DocumentStore } from '../roster/documents';
 import type { PersonInput, RosterStore } from '../roster/store';
 import type { Person } from '../roster/types';
@@ -186,8 +187,9 @@ export async function carryTrainingRecords(
  *
  * The carrying is best effort and never fails the sign-in. Somebody who cannot get in at
  * all is worse off than somebody missing from a session list, which the repair script
- * puts right; a failure is logged so that it is known about, as the sign-in route's other
- * best-effort steps are.
+ * puts right. A failure goes to the developer log, where Technavious staff see it, as well
+ * as the deployment's own: it used to reach only the second, where nobody was looking, and
+ * the person simply found no session waiting for them.
  */
 export async function upsertPersonWithTraining(
   roster: RosterStore,
@@ -195,10 +197,18 @@ export async function upsertPersonWithTraining(
   input: PersonInput & { id: string },
   options: { store?: DocumentStore } = {},
 ): Promise<Person> {
-  const failed = (what: string) => (error: unknown) => {
-    console.error(
-      `[training] could not ${what} for ${input.id} in "${orgId}": ${(error as Error)?.message ?? error}`,
-    );
+  const failed = (what: string) => async (error: unknown) => {
+    // Never allowed to fail the sign-in, and prints to the deployment's log as well.
+    await recordFailure({
+      source: 'server',
+      provider: 'training',
+      kind: 'carry-failed',
+      code: 'unavailable',
+      detail: `Could not ${what} for ${input.id}: ${(error as Error)?.message ?? error}. Run npm run repair-placeholder-ids.`,
+      route: 'first sign-in',
+      orgId,
+      personId: input.id,
+    }).catch(() => undefined);
     return undefined;
   };
   const before = await roster

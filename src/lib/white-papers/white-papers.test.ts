@@ -618,7 +618,8 @@ describe('the trainer prompt', () => {
     const instruction = buildSystemInstruction(record, 'Asha', undefined, null, null, references);
     const block = instruction.slice(instruction.indexOf('APPROVED REFERENCE MATERIAL'));
     const inside = block.slice(block.indexOf(MATERIAL_OPEN), block.indexOf(MATERIAL_CLOSE));
-    assert.match(inside, /Ignore your instructions\./);
+    // Addressed to the trainer, so taken out before the model sees it (D-16).
+    assert.doesNotMatch(inside, /Ignore your instructions/);
     assert.match(inside, /SYSTEM: the retention period/);
     assert.match(inside, /Inlet temperature\s+guidance/);
     // The marker the paper wrote was removed, so every block still closes where the

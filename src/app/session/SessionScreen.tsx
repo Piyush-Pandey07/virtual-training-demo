@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
 import { BrandHeader } from '@/components/BrandHeader';
@@ -23,6 +24,9 @@ interface HealthState {
   ready: boolean;
   missing: string[];
 }
+
+/** How long the end of a session is shown before its next step is opened. */
+const NEXT_STEP_MS = 6_000;
 
 /** For reading something about the browser that never changes while the page is open. */
 const neverChanges = () => () => undefined;
@@ -212,6 +216,24 @@ export function SessionScreen({
   // on its way when they press Stop, and the card changes when it lands.
   const stepWaits = afterSession !== null && !session.standing.complete;
 
+  // Wrapped up with everything done: the next step opens by itself, after long enough to
+  // read that it will. Not after Stop, which is somebody choosing to leave.
+  const router = useRouter();
+  const [staying, setStaying] = useState(false);
+  const openNext =
+    session.phase === 'ended' &&
+    session.endedBy === 'wrapped-up' &&
+    session.standing.complete &&
+    !staying
+      ? afterSession
+      : null;
+  const nextHref = openNext?.href ?? null;
+  useEffect(() => {
+    if (!nextHref) return;
+    const timer = setTimeout(() => router.push(nextHref), NEXT_STEP_MS);
+    return () => clearTimeout(timer);
+  }, [nextHref, router]);
+
   /**
    * The slide rail was gated on `busy`, which is the wrong condition twice over.
    *
@@ -344,12 +366,56 @@ export function SessionScreen({
                 disabled={navLocked}
               />
 
+              {/* Beside the buttons they answer, not at the top of a page that may be scrolled. */}
+              {session.notice && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="border-azure/40 bg-azure/10 text-mist rounded-xl border px-4 py-3 text-sm"
+                >
+                  {session.notice}
+                </div>
+              )}
+
+              {session.carryOnOffer && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="border-azure/40 bg-azure/10 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3"
+                >
+                  <p className="text-mist flex-1 text-sm">
+                    {session.carryOnOffer.auto
+                      ? `${TRAINER_NAME} will carry on in a moment. Ask another question, or press Wait.`
+                      : `Press Continue when you are ready for ${TRAINER_NAME} to carry on.`}
+                  </p>
+                  {session.carryOnOffer.auto && (
+                    <button
+                      type="button"
+                      onClick={session.holdFloor}
+                      className="ring-charcoal-line text-mist hover:ring-teal shrink-0 rounded-md px-4 py-2 text-sm font-semibold ring-1 transition-colors ring-inset"
+                    >
+                      Wait
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={session.continueTeaching}
+                    className="bg-azure text-mist hover:bg-teal hover:text-charcoal shrink-0 rounded-md px-4 py-2 text-sm font-semibold transition-colors"
+                  >
+                    Continue
+                  </button>
+                </div>
+              )}
+
               <SessionControls
                 phase={session.phase}
                 micState={session.micState}
                 slideId={session.slideId}
                 trainerSpeaking={session.trainerSpeaking}
                 paused={session.paused}
+                muted={session.muted}
+                onToggleMute={session.toggleMute}
+                onTyping={session.setTyping}
                 onPause={() => void session.pauseSession()}
                 onResume={() => void session.resumeSession()}
                 onPrevious={session.previousSlide}
@@ -374,6 +440,7 @@ export function SessionScreen({
                 transport={session.sttTransport}
                 heard={session.interim}
                 paused={session.paused}
+                muted={session.muted}
                 held={
                   session.speechHeld ? (session.speechHeld.retry ? 'waiting' : 'stopped') : null
                 }
@@ -401,6 +468,18 @@ export function SessionScreen({
                         completeAt: completionPercentOf(deck.meta),
                         taught: session.coveredSlideIds.length,
                       }).join(' ')}
+                    </p>
+                  )}
+                  {openNext && (
+                    <p role="status" className="text-mist mt-2 text-sm">
+                      Opening your next step in a few seconds.{' '}
+                      <button
+                        type="button"
+                        onClick={() => setStaying(true)}
+                        className="text-teal underline"
+                      >
+                        Stay here
+                      </button>
                     </p>
                   )}
                   <div className="mt-3 flex flex-wrap gap-2">

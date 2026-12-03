@@ -16,6 +16,7 @@ import {
   NARRATE_THINKING_BUDGET,
   requireEnv,
 } from '@/lib/config';
+import { SourceLineFilter } from '@/lib/answer-source';
 import { clampSlideId, getSlide, totalSlides } from '@/lib/deck';
 import type { DeckRecord, DeckSlide } from '@/lib/deck-types';
 import { DEFAULT_DECK_ID, loadDeck } from '@/lib/decks/registry';
@@ -31,6 +32,7 @@ import {
 } from '@/lib/trainer-prompt';
 import { checkFacilitated, parseFacilitated, type Room } from '@/lib/training/facilitation';
 import { assessedLevel, groupLevel } from '@/lib/assessments/service';
+import { listedOnDeck } from '@/lib/training/access';
 import { trainingStore } from '@/lib/training/store';
 import type { ChatEvent, ChatRequest, HistoryTurn, LearnerProfile, TurnKind } from '@/lib/types';
 import { languageInfo, spokenBySarvam } from '@/lib/languages';
@@ -146,13 +148,39 @@ export async function POST(request: Request) {
   // same reason. One read for a deck with none, which is nearly every deck, and it never
   // fails: a paper that cannot be read is one the trainer does without.
   const referenceLoad = deckReferenceLibrary(gate.person.orgId, body.deckId ?? DEFAULT_DECK_ID);
-  const [limited, deck, profile] = await Promise.all([
+  // The assessed level (AI-37): the participant's own, or in a trainer-led session the
+  // group's, the level most of the attendees are at. Null without an assessment, which
+  // leaves the instruction exactly as it was. Started here with the rest: it was read on
+  // its own further down, which put another round trip in front of every reply (D-21).
+  const levelLoad = room
+    ? groupLevel(gate.person.orgId, room.session).catch(() => null)
+    : assessedLevel(gate.person.orgId, gate.person.id, body.deckId ?? DEFAULT_DECK_ID).catch(
+        () => null,
+      );
+  const [limited, deck, profile, inTheRoom] = await Promise.all([
     rateLimited(gate.person, 'chat'),
     loadDeck(gate.person.orgId, body.deckId),
     // Never in a group: profile details are not spoken in front of others (AI-37).
     room ? Promise.resolve(null) : profileForTrainer(gate.person),
+    // Being listed on a trainer-led session assigns the deck, so the check above lets a
+    // participant through, and only the session page sent them home: posting here directly
+    // still got an answer. The same question the page asks, with the same exception for
+    // administrators, and as there a listing that cannot be read refuses nobody.
+    room || gate.person.role === 'admin'
+      ? Promise.resolve(false)
+      : listedOnDeck(gate.person, body.deckId ?? DEFAULT_DECK_ID).catch(() => false),
   ]);
   if (limited) return limited;
+  if (inTheRoom) {
+    return Response.json(
+      {
+        error: 'You take this course in a trainer-led session, with your facilitator.',
+        code: 'unavailable',
+        retry: false,
+      },
+      { status: 403 },
+    );
+  }
   if (!deck) return badRequest('No such deck.');
   const glossary = await glossaryLoad;
 
@@ -266,8 +294,8 @@ export async function POST(request: Request) {
     const goingBack = classifyUtterance(question) === 'back';
     const target = slideId + (goingBack ? -1 : 1);
 
-    if (target > totalSlides(deck)) {
-      // They asked to move on from the last slide, so close the session.
+    if (target > totalSlides(deck) || classifyUtterance(question) === 'finish') {
+      // They asked to move on from the last slide, or to finish, so close the session.
       effectiveKind = 'recap';
     } else {
       const clamped = clampSlideId(deck, target);
@@ -341,12 +369,7 @@ export async function POST(request: Request) {
       ]
     : turnFor(effectiveKind, effectiveSlide);
 
-  // The assessed level (AI-37): the participant's own, or in a trainer-led session the
-  // group's, the level most of the attendees are at. Null without an assessment, which
-  // leaves the instruction exactly as it was.
-  const level = room
-    ? await groupLevel(gate.person.orgId, room.session).catch(() => null)
-    : await assessedLevel(gate.person.orgId, gate.person.id, deck.meta.id).catch(() => null);
+  const level = await levelLoad;
 
   // The few passages of the attached, approved white papers that bear on this slide and
   // this question, capped at about fifteen hundred characters (AI-46). None when nothing
@@ -459,8 +482,11 @@ export async function POST(request: Request) {
         let inputTokens = 0;
         let outputTokens = 0;
 
+        // An answer opens by naming what it rests on, which is never spoken (D-17).
+        const sourceLine = effectiveKind === 'answer' ? new SourceLineFilter() : null;
+
         for await (const chunk of result) {
-          const delta = chunk.text;
+          const delta = sourceLine ? sourceLine.push(chunk.text ?? '') : chunk.text;
           if (delta) {
             spoken += delta;
             send({ type: 'text', delta });
@@ -469,6 +495,12 @@ export async function POST(request: Request) {
             inputTokens = chunk.usageMetadata.promptTokenCount ?? inputTokens;
             outputTokens = chunk.usageMetadata.candidatesTokenCount ?? outputTokens;
           }
+        }
+
+        const held = sourceLine?.end();
+        if (held) {
+          spoken += held;
+          send({ type: 'text', delta: held });
         }
 
         const finalText = sanitiseForSpeech(spoken);

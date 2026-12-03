@@ -23,6 +23,7 @@ import { isAdministrator, isCompanyAdmin } from '../auth/permissions';
 import { isRestricted, visibleOnly, visibleTo } from '../retention/restricted';
 import { coverageOf, percentComplete } from '../roster/completion';
 import type { DocumentStore } from '../roster/documents';
+import { leaverNames } from '../roster/leavers';
 import { rosterStore } from '../roster/registry';
 import type { RosterStore } from '../roster/store';
 import type { Attempt, Person, SignedInPerson } from '../roster/types';
@@ -1039,8 +1040,16 @@ export async function resultsForDeck(
   const deckSessions = sessions.filter((each) => each.deckId === deckId);
   const attemptOf = new Map(attempts.map((attempt) => [attempt.personId, attempt]));
 
+  // Somebody removed who only did the AI-led session is on no session that kept their name,
+  // so their leaver record is what names them.
+  const left = await leaverNames(
+    viewer.orgId,
+    [...visible].filter((personId) => !byId.has(personId) && !kept.has(personId)),
+    { store: options.store },
+  );
+
   const rows: ResultsRow[] = [...visible].map((personId) => {
-    const person = byId.get(personId) ?? kept.get(personId) ?? nameless(personId);
+    const person = byId.get(personId) ?? kept.get(personId) ?? left[personId] ?? nameless(personId);
     const pre = resultFor(personId, 'pre');
     const post = resultFor(personId, 'post');
     return {

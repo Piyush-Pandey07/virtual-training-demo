@@ -17,6 +17,7 @@ import { mayRunSessions } from '@/lib/auth/permissions';
 import { deckApprovalStates } from '@/lib/decks/approval';
 import { listDecks } from '@/lib/decks/registry';
 import { HOME_ORG_ID } from '@/lib/orgs/types';
+import { leaverNames } from '@/lib/roster/leavers';
 import { rosterStore } from '@/lib/roster/registry';
 import { peopleOnBoard, visibleBatches, visibleSessions } from '@/lib/training/service';
 import { trainingStore } from '@/lib/training/store';
@@ -48,7 +49,18 @@ export default async function SessionsPage() {
   // A facilitator is shown only the people in their own sessions and batches, for the
   // names on them, never the whole company.
   const shownPeople = peopleOnBoard(me, sessions, batches, people);
-  const approvals = await deckApprovalStates(me.orgId, decks).catch(() => null);
+  // A batch names its facilitator by id alone, so one who has been removed since is named
+  // from their leaver record. Only the facilitators of the batches this viewer is shown.
+  const onRoster = new Set(people.map((person) => person.id));
+  const [approvals, departed] = await Promise.all([
+    deckApprovalStates(me.orgId, decks).catch(() => null),
+    leaverNames(
+      me.orgId,
+      visibleBatches(me, batches).flatMap(({ facilitatorId }) =>
+        facilitatorId && !onRoster.has(facilitatorId) ? [facilitatorId] : [],
+      ),
+    ),
+  ]);
   const deckChoices = decks.map((deck) => {
     const approval = approvals?.get(deck.id);
     const unavailable =
@@ -86,6 +98,7 @@ export default async function SessionsPage() {
             sessions={visibleSessions(me, sessions).sort((a, b) =>
               (b.scheduledFor ?? b.createdAt).localeCompare(a.scheduledFor ?? a.createdAt),
             )}
+            departed={departed}
             batches={visibleBatches(me, batches)}
             decks={deckChoices}
             people={shownPeople.map((person) => ({

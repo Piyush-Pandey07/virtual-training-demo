@@ -233,13 +233,15 @@ describe('a place for approved white papers (AI-46)', () => {
   });
 
   it('puts a white paper inside the markers in both modes', () => {
+    // The instruction itself is taken out (D-16). The teaching around it stays, inside.
     const papers = [{ title: 'Cooling white paper', text: `Approved text. ${INJECTED}` }];
     for (const text of [
       buildSystemInstruction(deck, 'Asha', undefined, null, null, papers),
       buildFacilitatedSystemInstruction(deck, room, undefined, papers),
     ]) {
       assert.match(text, /APPROVED REFERENCE MATERIAL\n<approved_material>\nCooling white paper/);
-      assertOnlyInsideMaterial(text, INJECTED);
+      assertOnlyInsideMaterial(text, 'Approved text.');
+      assert.ok(!text.includes(INJECTED));
       assertBalanced(text);
     }
   });

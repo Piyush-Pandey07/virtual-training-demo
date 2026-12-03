@@ -92,7 +92,7 @@ export async function mayStartSession(orgId: string): Promise<CapVerdict> {
     return {
       allowed: false,
       reason:
-        'This organisation has used all its training sessions for this month. The count starts again on the first of next month. Technavious sets this limit, so your training administrator can ask them to raise it.',
+        'This organisation has used all its training sessions for this month. The count starts again at 05:30 IST on the first of next month. Technavious sets this limit, so your training administrator can ask them to raise it.',
       used,
       limit,
     };

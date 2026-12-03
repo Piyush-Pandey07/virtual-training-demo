@@ -269,17 +269,19 @@ describe('for anybody the switch leaves out, nothing happens', () => {
       // "your facilities administrator": the trainer refers people on in the words it is
       // given, with no department put in front. Reverting that one line reproduces
       // 7cc636b0..., 22555da9... and 824995f2... for the three below.
-      '772636ffc82191c123428736709227d320c4bf45b6fb85a2132de0f243f7767f',
+      // Changed on 3 December 2026 for D-16, D-17 and item 9 of the UAT list: what the portal
+      // does and the pass mark are stated, and the answer rules follow.
+      'f638ee9a2cee9fdec4be5ca5014b35a7d390a98df926e1e0705209d1d08ed81e',
     );
     assert.equal(
       sha(buildSystemInstruction(deck, undefined, undefined, loaded)),
-      '0d01341e632f89530a53d247e8128a049fc2129abdca8ba07f1e62eb797c2720',
+      'a93e86a33677dc1a7343a2dbd0fe7c0acc9280553b5755c798a2253c5dac74c3',
     );
     assert.equal(
       sha(
         buildSystemInstruction(deck, undefined, { language: 'hi', speaksAs: 'feminine' }, loaded),
       ),
-      'cf33433fd192aa802891fa2c2b84539802b92b7bd27bb9520cfbac530b43c81b',
+      'ce2c5870425108dce130e58ca487f9d06c4b6d6a3aeb8e7d72eabf61d55dddc4',
     );
   });
 
@@ -785,7 +787,7 @@ describe('who can reach a profile through the routes', () => {
     const chat = read('src/app/api/chat/route.ts');
     assert.match(
       chat,
-      /const \[limited, deck, profile\] = await Promise\.all\(\[\s*rateLimited\(gate\.person, 'chat'\),\s*loadDeck\(gate\.person\.orgId, body\.deckId\),[\s\S]*?room \? Promise\.resolve\(null\) : profileForTrainer\(gate\.person\),\s*\]\);/,
+      /const \[limited, deck, profile, inTheRoom\] = await Promise\.all\(\[\s*rateLimited\(gate\.person, 'chat'\),\s*loadDeck\(gate\.person\.orgId, body\.deckId\),[\s\S]*?room \? Promise\.resolve\(null\) : profileForTrainer\(gate\.person\),[\s\S]*?\]\);/,
     );
     // Only in a one-to-one turn: a trainer-led session never reads anybody's profile.
     assert.match(

@@ -11,6 +11,10 @@ interface SessionControlsProps {
   slideId: number;
   trainerSpeaking: boolean;
   paused: boolean;
+  muted: boolean;
+  onToggleMute: () => void;
+  /** Whether something is in the question box, which keeps the trainer waiting. */
+  onTyping: (typing: boolean) => void;
   onPause: () => void;
   onResume: () => void;
   onPrevious: () => void;
@@ -68,6 +72,9 @@ export function SessionControls({
   slideId,
   trainerSpeaking,
   paused,
+  muted,
+  onToggleMute,
+  onTyping,
   onPause,
   onResume,
   onPrevious,
@@ -107,6 +114,7 @@ export function SessionControls({
     const question = draft.trim();
     if (!question) return;
     setDraft('');
+    onTyping(false);
     onAskByText(question);
   };
 
@@ -186,6 +194,17 @@ export function SessionControls({
 
         <span className="grow" />
 
+        <button
+          type="button"
+          className={`${SECONDARY} ${muted ? 'ring-logo-red ring-1 ring-inset' : ''}`}
+          onClick={onToggleMute}
+          disabled={locked || micUnavailable}
+          aria-pressed={muted}
+          title={muted ? 'Let Nova hear you again' : 'Nova will not hear you until you unmute'}
+        >
+          {muted ? 'Unmute microphone' : 'Mute microphone'}
+        </button>
+
         <button type="button" className={SECONDARY} onClick={onQuiz} disabled={locked}>
           Test me
         </button>
@@ -208,6 +227,11 @@ export function SessionControls({
               ? 'Allow microphone access in your browser and start the session again, or carry on by typing your questions below.'
               : 'Voice input could not start. You can carry on by typing your questions below.'}
           </p>
+        ) : muted ? (
+          <p className="text-mist text-sm">
+            <span className="font-semibold">Microphone muted.</span> Type a question below, or press
+            Unmute microphone to speak.
+          </p>
         ) : (
           <p className="text-muted text-xs">
             Just speak. Interrupting is fine. Headphones keep the trainer&apos;s voice out of your
@@ -220,7 +244,10 @@ export function SessionControls({
         <input
           type="text"
           value={draft}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            onTyping(event.target.value.trim() !== '');
+          }}
           onKeyDown={(event) => {
             if (event.key === 'Enter') submitDraft();
           }}
