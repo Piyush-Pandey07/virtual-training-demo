@@ -23,6 +23,8 @@ import { DEFAULT_DECK_ID, loadDeck } from '@/lib/decks/registry';
 import { classifyUtterance, isNavigationOnly } from '@/lib/intent';
 import { bestSlideForQuestion } from '@/lib/knowledge';
 import { sessionLanguage } from '@/lib/language';
+import { NumberGuard, isMeaning, notCoveredReply, restsOnNothing } from '@/lib/not-covered';
+import { keepToScript } from '@/lib/script';
 import {
   buildFacilitatedSystemInstruction,
   buildFacilitatedTurnPrompt,
@@ -483,10 +485,30 @@ export async function POST(request: Request) {
         let outputTokens = 0;
 
         // An answer opens by naming what it rests on, which is never spoken (D-17).
+        const titles = deck.slides.map((entry) => entry.title);
+        let uncovered = false;
+        // What the course and the conversation say, against which a number is checked.
+        const numbers = new NumberGuard(
+          [
+            JSON.stringify(deck),
+            JSON.stringify(references ?? []),
+            JSON.stringify(history),
+            question,
+          ].join(' '),
+        );
         const sourceLine = effectiveKind === 'answer' ? new SourceLineFilter() : null;
 
         for await (const chunk of result) {
-          const delta = sourceLine ? sourceLine.push(chunk.text ?? '') : chunk.text;
+          const said = sourceLine ? sourceLine.push(chunk.text ?? '') : (chunk.text ?? '');
+          const checked = sourceLine && isMeaning(sourceLine.source) ? numbers.push(said) : said;
+          const delta = keepToScript(checked, language);
+          // No source, so nothing she goes on to say can be trusted: the fixed reply instead.
+          if (sourceLine && restsOnNothing(sourceLine.source, titles)) {
+            inputTokens = chunk.usageMetadata?.promptTokenCount ?? inputTokens;
+            outputTokens = chunk.usageMetadata?.candidatesTokenCount ?? outputTokens;
+            uncovered = true;
+            break;
+          }
           if (delta) {
             spoken += delta;
             send({ type: 'text', delta });
@@ -497,7 +519,12 @@ export async function POST(request: Request) {
           }
         }
 
-        const held = sourceLine?.end();
+        const rest = uncovered ? '' : (sourceLine?.end() ?? '') + numbers.end();
+        let held = keepToScript(rest, language);
+        const nothingLeft = isMeaning(sourceLine?.source ?? null) && !`${spoken}${held}`.trim();
+        if (uncovered || nothingLeft || (sourceLine && restsOnNothing(sourceLine.source, titles))) {
+          held = notCoveredReply(language, room ? 'trainer-led' : 'ai-led');
+        }
         if (held) {
           spoken += held;
           send({ type: 'text', delta: held });
