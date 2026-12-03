@@ -13,6 +13,7 @@ function statusFor(
   transcribing: boolean,
   paused: boolean,
   held: 'waiting' | 'stopped' | null,
+  muted: boolean,
 ): { label: string; tone: string } {
   // First, because a pause is the trainee's own choice and outranks whatever the turn
   // underneath it was doing when it was held.
@@ -33,6 +34,7 @@ function statusFor(
   // after the session use for reaching the deck's completion point (UAT issue 12).
   if (phase === 'ended') return { label: 'Session ended', tone: 'text-muted' };
   if (phase === 'listening') {
+    if (muted) return { label: 'Your turn. Your microphone is muted', tone: 'text-muted' };
     if (micState === 'live') return { label: 'Listening, go ahead', tone: 'text-azure-bright' };
     if (micState === 'denied') return { label: 'Microphone blocked', tone: 'text-logo-red' };
     return { label: 'Your turn', tone: 'text-muted' };
@@ -55,6 +57,8 @@ interface TrainerPanelProps {
    * `stopped` when it will only try again when asked.
    */
   held?: 'waiting' | 'stopped' | null;
+  /** The trainee has muted their microphone. */
+  muted?: boolean;
 }
 
 /**
@@ -77,8 +81,9 @@ export function TrainerPanel({
   heard,
   paused,
   held = null,
+  muted = false,
 }: TrainerPanelProps) {
-  const status = statusFor(phase, micState, transcribing, paused, held);
+  const status = statusFor(phase, micState, transcribing, paused, held, muted);
   const listening = phase === 'listening' && micState === 'live';
 
   return (
@@ -139,7 +144,7 @@ export function TrainerPanel({
             stays open while the trainer speaks, so the trainee can interrupt, and closes
             on a pause or at the end, so this is not the same as the status line above.
           */}
-          <MicIndicator state={micState} className="mt-2" />
+          <MicIndicator state={micState} muted={muted} className="mt-2" />
 
           {transport === 'batch' && (
             <p className="text-muted mt-1.5 text-xs">

@@ -91,6 +91,14 @@ interface QueuedSpeech {
    * has all arrived (AI-44). Never fetched ahead, since it is the first in line anyway.
    */
   stream: boolean;
+  /** Pieces of audio scheduled and not yet played to the end. */
+  playing: number;
+  /** All of its audio has been scheduled. With nothing left playing, it has been heard. */
+  scheduled: boolean;
+}
+
+function wasHeard(item: QueuedSpeech): boolean {
+  return item.scheduled && item.playing === 0;
 }
 
 type LoadedSpeech =
@@ -109,6 +117,12 @@ export interface UseTtsPlayerResult {
   preloadOpening: (fullText: string) => void;
   /** Cut playback off immediately and discard everything pending. */
   interrupt: () => void;
+  /**
+   * What this turn has been given to say, split into what has been played to the end and
+   * what has not, the sentence playing now included in the second. Read before
+   * `interrupt`, which forgets both.
+   */
+  progress: () => { heard: string; unheard: string };
   /** Resolves once everything queued has finished playing. */
   waitUntilDone: () => Promise<void>;
   /** Unlocks audio playback. Must be called from a user gesture. */
@@ -212,6 +226,8 @@ export function useTtsPlayer(options: Options = {}): UseTtsPlayerResult {
   const doneWaitersRef = useRef<Array<() => void>>([]);
   /** Sentences enqueued and not yet scheduled, in order, for fetching ahead. */
   const queueRef = useRef<QueuedSpeech[]>([]);
+  /** Every sentence of this turn, in order, for `progress`. */
+  const turnItemsRef = useRef<QueuedSpeech[]>([]);
   /** Whether the next chunk is the first of a turn. Every turn starts with an interrupt. */
   const openingRef = useRef(true);
   const inFlightRef = useRef(0);
@@ -329,6 +345,7 @@ export function useTtsPlayer(options: Options = {}): UseTtsPlayerResult {
     bufferRef.current = '';
     chainRef.current = Promise.resolve();
     queueRef.current = [];
+    turnItemsRef.current = [];
     inFlightRef.current = 0;
     openingRef.current = true;
 
@@ -589,8 +606,10 @@ export function useTtsPlayer(options: Options = {}): UseTtsPlayerResult {
         source.start(startAt);
         playheadRef.current = startAt + buffer.duration;
         sourcesRef.current.add(source);
+        item.playing += 1;
         setSpeaking(true);
         source.onended = () => {
+          item.playing -= 1;
           sourcesRef.current.delete(source);
           source.disconnect();
           settleIfIdle();
@@ -631,7 +650,9 @@ export function useTtsPlayer(options: Options = {}): UseTtsPlayerResult {
           language: languageRef.current,
         });
       }
-      return pieces > 0 || result.ok;
+      const played = pieces > 0 || result.ok;
+      if (played) item.scheduled = true;
+      return played;
     },
     [downloadSignal, ensureAudible, getContext, settleIfIdle],
   );
@@ -752,9 +773,12 @@ export function useTtsPlayer(options: Options = {}): UseTtsPlayerResult {
       playheadRef.current = startAt + loaded.buffer.duration;
 
       sourcesRef.current.add(source);
+      item.playing += 1;
+      item.scheduled = true;
       setSpeaking(true);
 
       source.onended = () => {
+        item.playing -= 1;
         sourcesRef.current.delete(source);
         source.disconnect();
         settleIfIdle();
@@ -793,8 +817,11 @@ export function useTtsPlayer(options: Options = {}): UseTtsPlayerResult {
         audio: null,
         ahead: false,
         stream: opening,
+        playing: 0,
+        scheduled: false,
       };
       queueRef.current.push(item);
+      turnItemsRef.current.push(item);
       pendingCountRef.current += 1;
       setSpeaking(true);
       fetchAhead();
@@ -849,6 +876,17 @@ export function useTtsPlayer(options: Options = {}): UseTtsPlayerResult {
     enqueue(remaining, opening);
   }, [enqueue]);
 
+  const progress = useCallback(() => {
+    const items = turnItemsRef.current;
+    const said = (wanted: boolean) =>
+      items.filter((item) => wasHeard(item) === wanted).map((item) => item.text);
+    return {
+      heard: said(true).join(' '),
+      // Ends in a space where nothing is half-written, since more text may still be added.
+      unheard: [...said(false), bufferRef.current].join(' '),
+    };
+  }, []);
+
   const waitUntilDone = useCallback(
     () =>
       new Promise<void>((resolve) => {
@@ -886,6 +924,7 @@ export function useTtsPlayer(options: Options = {}): UseTtsPlayerResult {
     flush,
     preloadOpening,
     interrupt,
+    progress,
     waitUntilDone,
     unlock,
     // What `error` always meant, nothing to play, is now a hold with a message.

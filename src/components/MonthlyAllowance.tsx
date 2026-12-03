@@ -1,6 +1,6 @@
 import type { MonthlyAllowance as Allowance } from '@/lib/usage/limits';
 import { allowanceTone } from '@/lib/usage/limit-tone';
-import { formatDayLong } from '@/lib/time';
+import { formatMomentInWords } from '@/lib/time';
 
 /**
  * A customer's training sessions this month, shown to the customer (UAT, issue 19).
@@ -11,7 +11,9 @@ import { formatDayLong } from '@/lib/time';
  */
 export function MonthlyAllowance({ allowance }: { allowance: Allowance }) {
   const tone = allowanceTone(allowance);
-  const resets = formatDayLong(allowance.resetsAt);
+  // With the time: the count starts again at midnight UTC, half past five in the morning in
+  // India, and the day alone read as midnight there.
+  const resets = formatMomentInWords(allowance.resetsAt);
   const used = `${allowance.used} training ${allowance.used === 1 ? 'session' : 'sessions'}`;
 
   return (

@@ -30,6 +30,8 @@ interface Props {
   /** Every deck, for the titles of sessions; those that cannot be run say why. */
   decks: { id: string; title: string; unavailable?: string }[];
   people: PersonOption[];
+  /** Facilitators no longer on the roster, by id, as their leaver record names them. */
+  departed: TrainingSession['people'];
 }
 
 const FIELD =
@@ -43,7 +45,7 @@ function formatWhen(iso: string | null): string {
   return formatSessionTime(iso);
 }
 
-export function SessionsBoard({ me, sessions, batches, decks, people }: Props) {
+export function SessionsBoard({ me, sessions, batches, decks, people, departed }: Props) {
   const router = useRouter();
   const facilitatorChoice = me.role !== 'facilitator';
   // Only an administrator sets up batches and sessions; a facilitator runs theirs.
@@ -296,7 +298,7 @@ export function SessionsBoard({ me, sessions, batches, decks, people }: Props) {
                   <p className="text-muted mt-1 text-sm">
                     {batch.participantIds.length}{' '}
                     {batch.participantIds.length === 1 ? 'participant' : 'participants'} &middot;{' '}
-                    {nameOf(batch.facilitatorId)}
+                    {nameOf(batch.facilitatorId, departed)}
                   </p>
                 </div>
                 {organiser && (

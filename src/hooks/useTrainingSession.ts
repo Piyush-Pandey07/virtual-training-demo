@@ -20,6 +20,15 @@ import { useDeck } from '@/lib/deck-context';
 import { classifyUtterance } from '@/lib/intent';
 import { reportProgress, standingAfter, type LiveStanding } from '@/lib/progress-client';
 import type { SessionEnding } from '@/lib/session-end';
+import {
+  FINISH_SLIDE_FIRST,
+  SLIDES_LEFT,
+  carryOnAfter,
+  firstUntaught,
+  isBareNo,
+  mayMoveTo,
+  namesNextSlide,
+} from '@/lib/session-gate';
 import { sanitiseForSpeech } from '@/lib/speech';
 import { detectAnswerStyle } from '@/lib/intent';
 import {
@@ -71,6 +80,35 @@ const PREFETCH_LIMIT_MS = 30_000;
  * rather than a model that is thinking.
  */
 const CHAT_SILENCE_MS = 20_000;
+
+/** How often the silence after an answer is looked at, and how long a notice stays up. */
+const QUIET_TICK_MS = 250;
+const NOTICE_MS = 6_000;
+/** On the level meter, louder than this counts as somebody speaking: VAD_SPEECH_RMS times eight. */
+const QUIET_LEVEL = 0.15;
+
+/**
+ * One slide's narration, kept so that a question part way through it can be answered and
+ * the slide carried on from the same sentence. It used to be started again from the top.
+ *
+ * While held, the model is left to finish writing it: the text goes into `rest` instead of
+ * the player, and nothing is synthesised until it is wanted.
+ */
+interface Narration {
+  slideId: number;
+  held: boolean;
+  /** What is still to be said. Only meaningful while held. */
+  rest: string;
+  controller: AbortController;
+  /** Resolves once the model has finished: true if all of it arrived. */
+  whole: Promise<boolean>;
+}
+
+/** An offer to carry on with the session, after an answer or an interruption. */
+interface CarryOnOffer {
+  /** Silence after which it happens by itself. Null waits to be asked. */
+  afterMs: number | null;
+}
 
 /** A turn that failed, with what to tell the trainee and what to log. */
 class TurnFailure extends Error {
@@ -192,6 +230,21 @@ export interface UseTrainingSessionResult {
   goToSlide: (id: number) => void;
   repeatSlide: () => void;
   askQuiz: () => void;
+  /** A short message to the trainee, such as why Next did nothing. Goes by itself. */
+  notice: string | null;
+  /**
+   * Set when the trainer is ready to carry on: `auto` while it will do so by itself after
+   * a short silence, and false when it waits for `continueTeaching`.
+   */
+  carryOnOffer: { auto: boolean } | null;
+  continueTeaching: () => void;
+  /** Keeps the floor: the trainer waits to be told to carry on. */
+  holdFloor: () => void;
+  /** Whether something is being typed, which counts as the trainee having the floor. */
+  setTyping: (typing: boolean) => void;
+  /** The trainee's own mute. Typed questions still work. */
+  muted: boolean;
+  toggleMute: () => void;
   /** Types a question instead of speaking it. Useful when there is no microphone. */
   askByText: (question: string) => void;
   interruptTrainer: () => void;
@@ -247,6 +300,13 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
   const [error, setError] = useState<string | null>(null);
   const [traineeName, setTraineeName] = useState<string | undefined>();
   const [paused, setPaused] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [offer, setOffer] = useState<CarryOnOffer | null>(null);
+  const [muted, setMuted] = useState(false);
+  const typingRef = useRef(false);
+  const setTyping = useCallback((typing: boolean) => {
+    typingRef.current = typing;
+  }, []);
 
   /** Refs mirror state that async callbacks need to read without going stale. */
   // Seeded from the same values as the state above. This used to be `useRef(1)`
@@ -270,6 +330,14 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
   const turnAbortRef = useRef<AbortController | null>(null);
   /** Set while a turn is being generated, so overlapping requests are dropped. */
   const busyRef = useRef(false);
+  /** The narration being spoken or held, and the slide the session has reached. */
+  const narrationRef = useRef<Narration | null>(null);
+  /**
+   * The slide being taught. Not always the one on screen: an answer moves the deck to the
+   * slide it is about, and Next and carrying on go from here rather than from there.
+   */
+  const teachingRef = useRef(resumeAt);
+  const turnKindRef = useRef<TurnKind | null>(null);
   /** Increments on every turn, so a superseded one knows not to change state. */
   const turnSeqRef = useRef(0);
 
@@ -338,9 +406,31 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
    */
   const cancelCurrentTurn = useCallback(() => {
     turnSeqRef.current += 1;
+    const narration = narrationRef.current;
+    if (narration && !narration.held) {
+      // Part way through a slide: kept, from the sentence it was cut off in, and left to
+      // finish being written. Whatever was heard is recorded now, so that it comes before
+      // the question that interrupted it.
+      const { heard, unheard } = ttsRef.current.progress();
+      narration.held = true;
+      narration.rest = unheard;
+      const said = sanitiseForSpeech(heard);
+      if (said) {
+        const entry = makeEntry('trainer', said, narration.slideId);
+        transcriptRef.current = [...transcriptRef.current, entry];
+        appendEntry(entry);
+      }
+      if (turnAbortRef.current === narration.controller) turnAbortRef.current = null;
+    }
     turnAbortRef.current?.abort();
     busyRef.current = false;
     ttsRef.current.interrupt();
+  }, [appendEntry]);
+
+  /** Forgets a held narration: the session is going somewhere else. */
+  const dropNarration = useCallback(() => {
+    narrationRef.current?.controller.abort();
+    narrationRef.current = null;
   }, []);
 
   const buildHistory = useCallback(
@@ -458,8 +548,14 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
     [buildHistory, deck.meta.id],
   );
 
+  /** Whether there is anything to carry on with. Set below, where that is worked out. */
+  const mayContinueRef = useRef<() => boolean>(() => false);
+
   const runTurn = useCallback(
-    async (kind: TurnKind, opts: { question?: string; slideId?: number } = {}) => {
+    async (
+      kind: TurnKind,
+      opts: { question?: string; slideId?: number; resume?: Narration } = {},
+    ) => {
       // Before anything else, and in particular before player.interrupt() below, which
       // ends a pause. A turn begun while paused would unfreeze the audio underneath a
       // screen still saying Paused. The controls are locked while paused, so this is
@@ -471,6 +567,8 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
       // down, leaving a session that looks live but cannot hear.
       if (phaseRef.current === 'ended' && kind !== 'recap') return;
       busyRef.current = true;
+      setOffer(null);
+      turnKindRef.current = kind;
 
       const targetSlide = clampSlideId(deck, opts.slideId ?? slideIdRef.current);
       const player = ttsRef.current;
@@ -498,6 +596,30 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
       turnSeqRef.current += 1;
       const turnId = turnSeqRef.current;
       const isCurrent = () => turnSeqRef.current === turnId;
+
+      let narration: Narration | null = null;
+      let settleNarration: (whole: boolean) => void = () => undefined;
+      const beginNarration = () => {
+        dropNarration();
+        narration = {
+          slideId: targetSlide,
+          held: false,
+          rest: '',
+          controller,
+          whole: new Promise<boolean>((resolve) => {
+            settleNarration = resolve;
+          }),
+        };
+        narrationRef.current = narration;
+      };
+      /** True once this turn's narration has been held: what was heard is recorded. */
+      const wasHeld = () => narration?.held === true;
+      if (kind === 'narrate') {
+        teachingRef.current = targetSlide;
+        if (!opts.resume) beginNarration();
+      } else if (kind === 'recap') {
+        dropNarration();
+      }
 
       setPhase('thinking');
 
@@ -610,13 +732,18 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
               }
 
               if (event.type === 'text') {
+                spoken += event.delta;
+                if (narration?.held) {
+                  narration.rest += event.delta;
+                  continue;
+                }
                 if (!sawText) {
                   sawText = true;
                   setPhase('speaking');
                 }
-                spoken += event.delta;
                 player.push(event.delta);
               } else if (event.type === 'nav') {
+                if (!isCurrent()) continue;
                 const next = clampSlideId(deck, event.slideId);
                 navigatedTo = next;
                 setSlideId(next);
@@ -641,6 +768,26 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
       };
 
       try {
+        let resumed = false;
+        if (opts.resume) {
+          // Carrying on from where it stopped. Usually written long ago; if the model is
+          // still writing, for the rest of it. A narration that broke off is started again.
+          const whole = await opts.resume.whole;
+          if (!isCurrent()) return;
+          resumed = whole;
+          if (whole) {
+            narration = opts.resume;
+            // This turn's to cancel now, and already whole, so there is nothing to wait for.
+            narration.controller = controller;
+            narration.held = false;
+            sawText = true;
+            setPhase('speaking');
+            spoken = narration.rest;
+            player.push(spoken);
+          } else {
+            beginNarration();
+          }
+        }
         // Already whole, so taken at once rather than awaited.
         const fetchedAhead = usable?.settled ?? null;
         if (fetchedAhead && isCurrent()) {
@@ -651,7 +798,7 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
           spoken = fetchedAhead;
           player.push(fetchedAhead);
         }
-        for (let tries = 1; !fetchedAhead; tries += 1) {
+        for (let tries = 1; !fetchedAhead && !resumed; tries += 1) {
           try {
             await streamTurn();
             break;
@@ -670,6 +817,8 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
           }
         }
 
+        settleNarration(true);
+
         // The narration's text is whole: the next slide's is asked for now, while this one
         // plays, so it is ready by the time the trainee presses Next (AI-44). Not where the
         // server moved the deck, since the next slide is then a different one.
@@ -687,14 +836,12 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
         // which is when the next slide can be written. Measured on the live site, Next
         // after a question took 3.5 s without this, against about 2.3 s with it ready.
         if (kind !== 'narrate' && kind !== 'recap' && written && isCurrent()) {
-          // Whether or not the slide on screen has been taught: an answer often moves the
-          // deck to the slide it is about, and Next is then pressed from there, whichever
-          // slide that leads to.
-          const onScreen = navigatedTo ?? slideIdRef.current;
-          const index = deck.slides.findIndex((entry) => entry.id === onScreen);
+          // From the slide being taught rather than the one on screen: an answer often moves
+          // the deck to the slide it is about, and Next goes on from where the session was.
+          const index = deck.slides.findIndex((entry) => entry.id === teachingRef.current);
           const upcoming = deck.slides[index + 1];
-          // Taught or not: Next shows it again either way, and it is what Next asks for.
-          if (upcoming) {
+          // Not where a slide was interrupted, which is what is carried on with instead.
+          if (upcoming && !narrationRef.current) {
             prefetchNarration(upcoming.id, {
               text: written,
               slideId: targetSlide,
@@ -715,12 +862,13 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
         // Cleaned before it becomes history, so markdown the model slipped in does
         // not come back to it as an example of how it writes.
         const finalText = sanitiseForSpeech(spoken);
-        if (finalText) {
+        if (finalText && !wasHeld()) {
           appendEntry(makeEntry('trainer', finalText, targetSlide));
         }
 
         // Everything below belongs to whichever turn currently holds the floor.
         if (!isCurrent()) return;
+        if (kind === 'narrate') narrationRef.current = null;
 
         // Where the server moved the deck, that slide is the one that was taught.
         const taughtSlide = navigatedTo ?? targetSlide;
@@ -748,6 +896,11 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
           setPhase('ended');
         } else {
           setPhase('listening');
+          if (kind === 'answer' && mayContinueRef.current()) {
+            setOffer({ afterMs: carryOnAfter(finalText) });
+          } else if (kind === 'quiz' && mayContinueRef.current()) {
+            setOffer({ afterMs: null });
+          }
         }
 
         // Where the server moved the deck mid-turn, the next slide is only known now, so
@@ -759,11 +912,13 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
           if (next && !coveredRef.current.includes(next.id)) prefetchNarration(next.id);
         }
       } catch (caught) {
+        settleNarration(false);
+        if (kind === 'narrate' && isCurrent()) narrationRef.current = null;
         // An interrupted turn still said something, and the model needs it as
         // context: without this the trainee's next question is answered as though
         // the last half-minute of narration never happened.
         const partial = sanitiseForSpeech(spoken);
-        if ((caught as Error).name === 'AbortError' && partial) {
+        if ((caught as Error).name === 'AbortError' && partial && !wasHeld()) {
           appendEntry(makeEntry('trainer', partial, targetSlide));
         }
         if ((caught as Error).name !== 'AbortError' && isCurrent()) {
@@ -790,14 +945,152 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
           } else {
             setError(FAILURE_MESSAGES.unavailable);
           }
-          setPhase('error');
+          if (kind === 'recap') {
+            // Everything has been taught and they asked to finish. Only the goodbye was lost.
+            setEndedBy('wrapped-up');
+            sttRef.current.stop();
+            setPhase('ended');
+          } else {
+            setPhase('error');
+          }
         }
       } finally {
         // Only the turn that still holds the floor may release it.
         if (isCurrent()) busyRef.current = false;
       }
     },
-    [appendEntry, buildHistory, deck, prefetchNarration],
+    [appendEntry, buildHistory, deck, dropNarration, prefetchNarration],
+  );
+
+  const slideIds = useMemo(() => deck.slides.map((slide) => slide.id), [deck]);
+
+  const showNotice = useCallback((text: string) => setNotice(text), []);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  /** What carrying on would do: the slide that was interrupted, or the one after this. */
+  const continuation = useCallback((): number | null => {
+    if (narrationRef.current?.held) return narrationRef.current.slideId;
+    const teaching = teachingRef.current;
+    if (!coveredRef.current.includes(teaching)) return teaching;
+    const next = slideIds[slideIds.indexOf(teaching) + 1];
+    if (next !== undefined && mayMoveTo(slideIds, coveredRef.current, next)) return next;
+    return firstUntaught(slideIds, coveredRef.current);
+  }, [slideIds]);
+  useEffect(() => {
+    mayContinueRef.current = () => continuation() !== null;
+  }, [continuation]);
+
+  /** Puts a slide up and teaches it, from where it was interrupted if it was. */
+  const teach = useCallback(
+    (id: number) => {
+      const next = clampSlideId(deck, id);
+      setSlideId(next);
+      slideIdRef.current = next;
+      const held = narrationRef.current;
+      void runTurn('narrate', {
+        slideId: next,
+        ...(held?.held && held.slideId === next ? { resume: held } : {}),
+      });
+    },
+    [deck, runTurn],
+  );
+
+  const continueTeaching = useCallback(() => {
+    if (pausedRef.current || phaseRef.current === 'ended') return;
+    const target = continuation();
+    if (target === null) return;
+    cancelCurrentTurn();
+    teach(target);
+  }, [cancelCurrentTurn, continuation, teach]);
+
+  const holdFloor = useCallback(() => setOffer({ afterMs: null }), []);
+
+  /**
+   * Carries on by itself once an answer has been followed by a short silence.
+   *
+   * Counted only while the session really is waiting: nothing being said, heard, typed or
+   * transcribed, and not paused. Any of those starts the count again.
+   */
+  const activityRef = useRef<() => boolean>(() => false);
+  useEffect(() => {
+    const afterMs = offer?.afterMs ?? null;
+    if (afterMs === null || phase !== 'listening' || paused) return;
+    let quiet = 0;
+    const timer = setInterval(() => {
+      quiet = activityRef.current() ? 0 : quiet + QUIET_TICK_MS;
+      if (quiet >= afterMs) {
+        clearInterval(timer);
+        continueTeaching();
+      }
+    }, QUIET_TICK_MS);
+    return () => clearInterval(timer);
+  }, [offer, phase, paused, continueTeaching]);
+
+  /**
+   * Wraps the session up, once every slide has been taught. Short of that it says so and
+   * carries on, since the steps after the session open only on completion.
+   */
+  const finish = useCallback(() => {
+    cancelCurrentTurn();
+    if (firstUntaught(slideIds, coveredRef.current) !== null) {
+      showNotice(SLIDES_LEFT);
+      continueTeaching();
+      return;
+    }
+    void runTurn('recap');
+  }, [cancelCurrentTurn, continueTeaching, runTurn, showNotice, slideIds]);
+
+  /** A move that is refused: says why, and carries on if nothing is being said. */
+  const refuseMove = useCallback(() => {
+    showNotice(FINISH_SLIDE_FIRST);
+    if (phaseRef.current === 'listening' || phaseRef.current === 'error') continueTeaching();
+  }, [continueTeaching, showNotice]);
+
+  /**
+   * Routes what the trainee said or typed, which has taken the floor already.
+   *
+   * On intent, which is what stops "please move to the next topic" being treated as a
+   * question, answered with "right, let's move on", and leaving the next slide on screen
+   * with nobody teaching it.
+   */
+  const route = useCallback(
+    (clean: string) => {
+      const intent = classifyUtterance(clean);
+      const allTaught = firstUntaught(slideIds, coveredRef.current) === null;
+      const atEnd = allTaught && teachingRef.current === slideIds[slideIds.length - 1];
+
+      if (
+        intent === 'finish' ||
+        (atEnd && (intent === 'advance' || isBareNo(clean)) && !narrationRef.current)
+      ) {
+        finish();
+        return;
+      }
+      if (intent === 'advance') {
+        // "Carry on" part way through a slide carries on with that slide.
+        if (narrationRef.current && namesNextSlide(clean)) showNotice(FINISH_SLIDE_FIRST);
+        continueTeaching();
+        return;
+      }
+      if (intent === 'back') {
+        dropNarration();
+        teach(teachingRef.current - 1);
+        return;
+      }
+      if (intent === 'repeat') {
+        dropNarration();
+        teach(teachingRef.current);
+        return;
+      }
+
+      noteQuestion(clean, slideIdRef.current);
+      void runTurn('answer', { question: clean });
+    },
+    [continueTeaching, dropNarration, finish, noteQuestion, runTurn, showNotice, slideIds, teach],
   );
 
   /** A trainee utterance: either a nudge to continue, or a question to answer. */
@@ -809,6 +1102,15 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
       // The microphone is closed while paused, so nothing should arrive. If something
       // does, cancelling the turn below would end the pause from underneath the screen.
       if (pausedRef.current) return;
+      // The goodbye is not cut off by a "thank you", which would leave a session that had
+      // been asked to finish still open. A real question still gets an answer.
+      if (
+        busyRef.current &&
+        turnKindRef.current === 'recap' &&
+        (classifyUtterance(clean) !== 'question' || clean.split(/\s+/).length <= 3)
+      ) {
+        return;
+      }
 
       /**
        * Take the floor before routing, exactly as the typed path already did.
@@ -826,48 +1128,20 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
 
       appendEntry(makeEntry('trainee', clean, slideIdRef.current));
 
-      // Routing on intent is what stops "please move to the next topic" being
-      // treated as a question, answered with "right, let's move on", and leaving
-      // the next slide on screen with nobody teaching it.
-      const intent = classifyUtterance(clean);
-
-      if (intent === 'advance') {
-        const next = slideIdRef.current + 1;
-        if (next > totalSlides(deck)) {
-          void runTurn('recap');
-          return;
-        }
-        setSlideId(next);
-        slideIdRef.current = next;
-        void runTurn('narrate', { slideId: next });
-        return;
-      }
-
-      if (intent === 'back') {
-        const previous = clampSlideId(deck, slideIdRef.current - 1);
-        setSlideId(previous);
-        slideIdRef.current = previous;
-        void runTurn('narrate', { slideId: previous });
-        return;
-      }
-
-      if (intent === 'repeat') {
-        void runTurn('narrate', { slideId: slideIdRef.current });
-        return;
-      }
-
-      noteQuestion(clean, slideIdRef.current);
-      void runTurn('answer', { question: clean });
+      route(clean);
     },
-    [appendEntry, cancelCurrentTurn, deck, noteQuestion, runTurn],
+    [appendEntry, cancelCurrentTurn, route],
   );
 
   /** Cuts the trainer off when the trainee starts talking over it. */
   const handleSpeechStart = useCallback(() => {
     if (pausedRef.current) return;
     if (!ttsRef.current.speaking) return;
+    if (turnKindRef.current === 'recap') return;
     cancelCurrentTurn();
     setPhase('listening');
+    // A cough, or speech that came to nothing, is followed by carrying on.
+    if (mayContinueRef.current()) setOffer({ afterMs: carryOnAfter('') });
   }, [cancelCurrentTurn]);
 
   const handleInterim = useCallback(
@@ -895,6 +1169,22 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
   useEffect(() => {
     sttRef.current = stt;
   }, [stt]);
+
+  useEffect(() => {
+    activityRef.current = () =>
+      tts.speaking ||
+      stt.transcribing ||
+      stt.interim.trim() !== '' ||
+      typingRef.current ||
+      (!muted && stt.level > QUIET_LEVEL);
+  }, [tts.speaking, stt.transcribing, stt.interim, stt.level, muted]);
+
+  /** Mutes the trainee's microphone. Kept across a pause, and cleared by a new session. */
+  const toggleMute = useCallback(() => {
+    const next = !muted;
+    setMuted(next);
+    sttRef.current.setMuted(next);
+  }, [muted]);
 
   /**
    * Holds the session exactly where it is.
@@ -974,6 +1264,9 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
 
       setSlideId(resumeAt);
       slideIdRef.current = resumeAt;
+      teachingRef.current = resumeAt;
+      setMuted(false);
+      sttRef.current.setMuted(false);
       // The transcript and the learner profile do start again. Progress is what
       // carries across a sitting; the conversation does not, and pretending the
       // trainer remembers a chat from last week would be worse than it not doing so.
@@ -997,6 +1290,8 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
     pausedRef.current = false;
     setPaused(false);
     cancelCurrentTurn();
+    dropNarration();
+    setOffer(null);
     // So the end of the session can say they stopped, short of completion (UAT issue 13).
     setEndedBy('stopped');
     sttRef.current.stop();
@@ -1008,36 +1303,49 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
       kind: 'end',
       slideId: slideIdRef.current,
     });
-  }, [cancelCurrentTurn, deck]);
+  }, [cancelCurrentTurn, deck, dropNarration]);
 
   const goToSlide = useCallback(
     (id: number) => {
       const next = clampSlideId(deck, id);
+      // Refused without touching the turn, so the slide being taught plays on.
+      if (!mayMoveTo(slideIds, coveredRef.current, next)) {
+        refuseMove();
+        return;
+      }
       cancelCurrentTurn();
-      setSlideId(next);
-      slideIdRef.current = next;
-      void runTurn('narrate', { slideId: next });
+      // The slide already being taught carries on; any other leaves it behind.
+      if (narrationRef.current?.slideId !== next) dropNarration();
+      teach(next);
     },
-    [cancelCurrentTurn, deck, runTurn],
+    [cancelCurrentTurn, deck, dropNarration, refuseMove, slideIds, teach],
   );
 
   const nextSlide = useCallback(() => {
-    const next = slideIdRef.current + 1;
-    if (next > totalSlides(deck)) {
-      cancelCurrentTurn();
-      void runTurn('recap');
+    const next = teachingRef.current + 1;
+    if (next <= totalSlides(deck)) {
+      goToSlide(next);
       return;
     }
-    goToSlide(next);
-  }, [cancelCurrentTurn, deck, goToSlide, runTurn]);
+    if (!coveredRef.current.includes(teachingRef.current)) {
+      refuseMove();
+      return;
+    }
+    finish();
+  }, [deck, finish, goToSlide, refuseMove]);
 
   const previousSlide = useCallback(() => {
-    goToSlide(slideIdRef.current - 1);
+    // An answer moved the deck on: back to the slide being taught.
+    if (slideIdRef.current > teachingRef.current) goToSlide(teachingRef.current);
+    else goToSlide(teachingRef.current - 1);
   }, [goToSlide]);
 
+  /** From the top, which is what was asked for. */
   const repeatSlide = useCallback(() => {
-    goToSlide(slideIdRef.current);
-  }, [goToSlide]);
+    cancelCurrentTurn();
+    dropNarration();
+    teach(teachingRef.current);
+  }, [cancelCurrentTurn, dropNarration, teach]);
 
   const askQuiz = useCallback(() => {
     cancelCurrentTurn();
@@ -1053,40 +1361,17 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
 
       // Typing "next slide" should do what saying it does, so this goes through
       // the same intent routing rather than always being treated as a question.
-      const intent = classifyUtterance(clean);
-
-      if (intent === 'advance') {
-        const next = slideIdRef.current + 1;
-        if (next > totalSlides(deck)) {
-          void runTurn('recap');
-          return;
-        }
-        setSlideId(next);
-        slideIdRef.current = next;
-        void runTurn('narrate', { slideId: next });
-        return;
-      }
-      if (intent === 'back') {
-        const previous = clampSlideId(deck, slideIdRef.current - 1);
-        setSlideId(previous);
-        slideIdRef.current = previous;
-        void runTurn('narrate', { slideId: previous });
-        return;
-      }
-      if (intent === 'repeat') {
-        void runTurn('narrate', { slideId: slideIdRef.current });
-        return;
-      }
-
-      noteQuestion(clean, slideIdRef.current);
-      void runTurn('answer', { question: clean });
+      route(clean);
     },
-    [appendEntry, cancelCurrentTurn, deck, noteQuestion, runTurn],
+    [appendEntry, cancelCurrentTurn, route],
   );
 
   const interruptTrainer = useCallback(() => {
     cancelCurrentTurn();
-    if (phaseRef.current !== 'ended') setPhase('listening');
+    if (phaseRef.current === 'ended') return;
+    setPhase('listening');
+    // Asked to stop, so it waits to be asked to carry on.
+    if (mayContinueRef.current()) setOffer({ afterMs: null });
   }, [cancelCurrentTurn]);
 
   const slideIndex = useMemo(
@@ -1106,7 +1391,7 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
     learner,
     error,
     micState: stt.state,
-    micLevel: stt.level,
+    micLevel: muted ? 0 : stt.level,
     sttTransport: stt.transport,
     transcribing: stt.transcribing,
     trainerSpeaking: tts.speaking,
@@ -1114,6 +1399,14 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
     retryAudio: tts.ensureAudible,
     speechHeld: tts.stall,
     carryOn: tts.carryOn,
+    notice,
+    carryOnOffer:
+      offer && phase === 'listening' && !paused ? { auto: offer.afterMs !== null } : null,
+    continueTeaching,
+    holdFloor,
+    setTyping,
+    muted,
+    toggleMute,
     paused,
     pauseSession,
     resumeSession,

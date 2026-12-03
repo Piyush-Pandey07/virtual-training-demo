@@ -167,6 +167,8 @@ export function useSpeechInput(options: UseSpeechInputOptions): UseSpeechInputRe
   const unreportedSamplesRef = useRef(0);
   const pendingRef = useRef('');
   const speakingRef = useRef(false);
+  /** Muted by the trainee: nothing is sent, and nothing already sent is acted on. */
+  const mutedRef = useRef(false);
 
   // Batch transport state.
   const bufferRef = useRef<Int16Array[]>([]);
@@ -241,7 +243,7 @@ export function useSpeechInput(options: UseSpeechInputOptions): UseSpeechInputRe
 
       const { transcript } = (await response.json()) as { transcript?: string };
       const text = transcript?.trim();
-      if (text) optionsRef.current.onUtterance(text);
+      if (text && !mutedRef.current) optionsRef.current.onUtterance(text);
     } catch (error) {
       if ((error as Error).name !== 'AbortError' && !controller.signal.aborted) {
         reportFailure({
@@ -446,6 +448,8 @@ export function useSpeechInput(options: UseSpeechInputOptions): UseSpeechInputRe
 
       socket.onmessage = (event) => {
         if (typeof event.data !== 'string') return;
+        // A transcript still on its way when the trainee muted is not acted on.
+        if (mutedRef.current) return;
 
         let message: DeepgramTranscriptMessage;
         try {
@@ -638,14 +642,21 @@ export function useSpeechInput(options: UseSpeechInputOptions): UseSpeechInputRe
     reopenStreamRef.current = reopenStream;
   }, [reopenStream]);
 
-  const setMuted = useCallback((muted: boolean) => {
-    micRef.current.setMuted(muted);
-    if (muted) {
-      pendingRef.current = '';
-      speakingRef.current = false;
-      setInterim('');
-    }
-  }, []);
+  const setMuted = useCallback(
+    (muted: boolean) => {
+      mutedRef.current = muted;
+      micRef.current.setMuted(muted);
+      if (muted) {
+        // Whatever was being said when they muted is dropped, on either transport.
+        sttAbortRef.current?.abort();
+        resetBatchState();
+        pendingRef.current = '';
+        speakingRef.current = false;
+        setInterim('');
+      }
+    },
+    [resetBatchState],
+  );
 
   // Closing the tab does not reliably unmount anything, so the clean-up below cannot
   // be counted on to report. pagehide fires on the way out, and the report's keepalive

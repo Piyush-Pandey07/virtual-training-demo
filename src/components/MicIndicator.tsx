@@ -13,13 +13,25 @@ import type { MicState } from '@/lib/types';
  * In words and announced, not shown by colour alone: the dot is decoration, and the text
  * is what a screen reader hears and what somebody who cannot tell red from grey reads.
  */
-export function MicIndicator({ state, className = '' }: { state: MicState; className?: string }) {
-  const on = state === 'live';
-  const label = on
-    ? `Microphone on: ${TRAINER_NAME} is listening`
-    : state === 'requesting'
-      ? 'Opening the microphone'
-      : 'Microphone off';
+export function MicIndicator({
+  state,
+  muted = false,
+  className = '',
+}: {
+  state: MicState;
+  /** Muted by the trainee. The device is still open, and nothing it hears is sent. */
+  muted?: boolean;
+  className?: string;
+}) {
+  const on = state === 'live' && !muted;
+  const label =
+    muted && state === 'live'
+      ? `Microphone muted: ${TRAINER_NAME} cannot hear you`
+      : on
+        ? `Microphone on: ${TRAINER_NAME} is listening`
+        : state === 'requesting'
+          ? 'Opening the microphone'
+          : 'Microphone off';
 
   return (
     <p

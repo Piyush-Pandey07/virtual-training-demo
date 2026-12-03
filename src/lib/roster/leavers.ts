@@ -63,3 +63,25 @@ export async function recordLeaver(
   await leaverDocuments(orgId, options.store).set(LEAVERS, record.id, record);
   return record;
 }
+
+/**
+ * The names kept for these people, by id, for a screen naming somebody the roster no
+ * longer has. Read from the leaver records rather than copied anywhere else, so a name
+ * shown this way goes on the day retention deletes the record. A record that cannot be
+ * read is a name that is not shown, never a page that fails.
+ */
+export async function leaverNames(
+  orgId: string,
+  ids: readonly string[],
+  options: { store?: DocumentStore } = {},
+): Promise<Record<string, { name: string; email: string }>> {
+  const docs = leaverDocuments(orgId, options.store);
+  const found = await Promise.all(
+    [...new Set(ids)].map((id) => docs.get<LeaverRecord>(LEAVERS, id).catch(() => undefined)),
+  );
+  return Object.fromEntries(
+    found.flatMap((record) =>
+      record ? [[record.personId, { name: record.name, email: record.email }]] : [],
+    ),
+  );
+}

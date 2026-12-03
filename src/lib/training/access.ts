@@ -61,6 +61,33 @@ export function mayManageSession(viewer: SignedInPerson, session: TrainingSessio
   return viewer.role === 'facilitator' && session.facilitatorId === viewer.id;
 }
 
+/** How long one organisation's session list is held for `listedOnDeck`. */
+const LISTED_FOR_MS = 60_000;
+const heldSessions = new Map<string, { at: number; sessions: TrainingSession[] }>();
+
+/**
+ * Whether this person is listed on a trainer-led session of this deck, so takes it in the
+ * room rather than one to one. The question the session page asks, for the chat route,
+ * which is asked before every reply: the organisation's list is held for a minute, because
+ * reading it on every turn is what once used up the free plan's daily reads.
+ */
+export async function listedOnDeck(
+  person: SignedInPerson,
+  deckId: string,
+  options: { store?: DocumentStore; now?: number } = {},
+): Promise<boolean> {
+  const now = options.now ?? Date.now();
+  const held = options.store ? undefined : heldSessions.get(person.orgId);
+  let sessions = held && now - held.at < LISTED_FOR_MS ? held.sessions : null;
+  if (!sessions) {
+    sessions = await trainingStore(person.orgId, options.store).listSessions();
+    if (!options.store) heldSessions.set(person.orgId, { at: now, sessions });
+  }
+  return sessions.some(
+    (session) => session.deckId === deckId && session.participantIds.includes(person.id),
+  );
+}
+
 /** The trainer-led sessions this person is listed for, which they may join. */
 export async function sessionsListing(
   person: SignedInPerson,

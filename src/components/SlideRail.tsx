@@ -1,6 +1,7 @@
 'use client';
 
 import { useDeck } from '@/lib/deck-context';
+import { FINISH_SLIDE_FIRST, mayMoveTo } from '@/lib/session-gate';
 
 interface SlideRailProps {
   currentId: number;
@@ -15,11 +16,14 @@ interface SlideRailProps {
  */
 export function SlideRail({ currentId, coveredIds, onSelect, disabled }: SlideRailProps) {
   const deck = useDeck();
+  const ids = deck.slides.map((slide) => slide.id);
 
   return (
     <nav aria-label="Slides" className="flex flex-wrap gap-1.5">
       {deck.slides.map((slide) => {
         const isCurrent = slide.id === currentId;
+        // Still pressable, so that pressing it says why it does not move.
+        const closed = !mayMoveTo(ids, coveredIds, slide.id);
         const isCovered = coveredIds.includes(slide.id);
 
         return (
@@ -29,7 +33,8 @@ export function SlideRail({ currentId, coveredIds, onSelect, disabled }: SlideRa
             onClick={() => onSelect(slide.id)}
             disabled={disabled}
             aria-current={isCurrent ? 'true' : undefined}
-            title={`Slide ${slide.id}: ${slide.title}`}
+            aria-disabled={closed || undefined}
+            title={`Slide ${slide.id}: ${slide.title}${closed ? `. ${FINISH_SLIDE_FIRST}` : ''}`}
             // Taller and wider under a finger than under a mouse: at 28 pixels the chips
             // were under the size either phone platform asks of something to be tapped.
             className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:min-h-10 pointer-coarse:min-w-10 ${

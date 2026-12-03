@@ -26,6 +26,8 @@ export type Utterance =
   | 'back'
   /** Say that again, on the current slide. */
   | 'repeat'
+  /** Bring the session to an end. */
+  | 'finish'
   /** A real question, or anything substantive. */
   | 'question';
 
@@ -90,6 +92,21 @@ const REPEAT_PATTERNS: RegExp[] = [
   /\b(?:one\s+more\s+time|once\s+more|come\s+again)\b/i,
   /\bcan\s+you\s+repeat\b/i,
 ];
+
+/**
+ * Phrases that mean "end the session".
+ *
+ * "Wrap up" used to be read as a question. After the last slide it was then answered with
+ * the closing summary again, and again, and the session never ended. Whole requests only:
+ * "how do we finish an audit" is a question.
+ */
+const FINISH_PATTERNS: RegExp[] = [
+  /\bwrap(?:ping)?\s+(?:(?:it|this|things|the\s+session)\s+)?up\b/i,
+  /\b(?:end|finish|close|conclude|complete|stop)\s+(?:(?:the|this|our|my)\s+)?(?:session|training|course|class)\b/i,
+  /^(?:(?:let'?s|lets|we\s+can|you\s+can|you\s+may|i\s+want\s+to|i\s+would\s+like\s+to)\s+)?(?:finish|conclude|end)(?:\s+(?:it|this|here|now|up|please))*[\s.!]*$/i,
+  /^(?:that'?s|that\s+is|thats|it'?s)\s+(?:all|it)(?:[\s,]+(?:for\s+(?:now|today|me)|from\s+me|thanks|thank\s+you))*[\s.!,]*$/i,
+];
+const NEGATED_FINISH = /\b(?:not|don'?t|do\s+not|never|before|until|yet)\b/i;
 
 /**
  * The same requests in Hindi.
@@ -160,6 +177,14 @@ const HINDI_QUESTION_MARKERS = hindi(
   'क्या|क्यों|क्यूँ|कैसे|कैसा|कैसी|कौन|किस|कब|कहाँ|कहां|कितन[ाेी]|बताइए|बताइये|बताओ|बताएँ|बताएं|समझाइए|समझाइये|समझाओ|मतलब|उदाहरण|फ़र्क|फर्क|अंतर',
 );
 
+/** End the session, in Hindi and in Marathi, which shares its letters. */
+const HINDI_FINISH: RegExp[] = [
+  hindi(
+    `(?:सेशन|session|सत्र|प्रशिक्षण|ट्रेनिंग|training)(?: को)? (?:समाप्त|खत्म|ख़त्म|पूरा|बंद|संपव|थांबव)${INFLECTED}(?: (?:कर|करा|करो)${INFLECTED})?`,
+  ),
+  hindi('(?:wrap up|रैप अप|रॅप अप)(?: (?:कर|करा)[\\p{L}\\p{M}]*)?'),
+];
+
 const ADVANCE = [...ADVANCE_PATTERNS, ...HINDI_ADVANCE];
 const BACK = [...BACK_PATTERNS, ...HINDI_BACK];
 const NEGATED = [NEGATED_ADVANCE, ...HINDI_NEGATED_ADVANCE];
@@ -228,6 +253,15 @@ export function classifyUtterance(raw: string): Utterance {
   // Past this length an utterance is substantive whatever it matches.
   if (wordCount > MAX_CONTROL_WORDS) return 'question';
 
+  if (
+    matchesAny(forms, [...FINISH_PATTERNS, ...HINDI_FINISH]) &&
+    !QUESTION_MARKERS.test(stripped) &&
+    !HINDI_QUESTION_MARKERS.test(stripped) &&
+    !matchesAny(forms, [NEGATED_FINISH, ...HINDI_NEGATED_ADVANCE])
+  ) {
+    return 'finish';
+  }
+
   // A short utterance that still asks something is a question, not a nudge.
   if (
     (QUESTION_MARKERS.test(stripped) || HINDI_QUESTION_MARKERS.test(stripped)) &&
@@ -251,7 +285,7 @@ export function classifyUtterance(raw: string): Utterance {
 export function isNavigationOnly(raw: string | undefined): boolean {
   if (!raw?.trim()) return true;
   const kind = classifyUtterance(raw);
-  return kind === 'advance' || kind === 'back';
+  return kind === 'advance' || kind === 'back' || kind === 'finish';
 }
 
 /**

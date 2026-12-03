@@ -99,6 +99,7 @@ const STORES = [
   'auditHistory',
   // The names and addresses of people who have left, kept for the five-year record.
   'leaverDocuments',
+  'leaverNames',
   'recordLeaver',
   // What removing somebody deletes at once: their assessment answers and comments.
   'eraseLeaverAnswers',

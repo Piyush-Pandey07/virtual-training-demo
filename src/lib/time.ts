@@ -46,6 +46,11 @@ export function formatMoment(iso: string): string {
   return `${date}, ${clock(at)} ${ZONE_LABEL}`;
 }
 
+/** "1 December 2026 at 05:30 IST": when something is due to happen, in a sentence. */
+export function formatMomentInWords(iso: string): string {
+  return `${formatDayLong(iso)} at ${clock(new Date(iso))} ${ZONE_LABEL}`;
+}
+
 /**
  * "23:49:05 IST": the time of day alone, to the second, for a record listed under its day.
  *
