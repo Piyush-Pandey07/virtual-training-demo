@@ -430,6 +430,7 @@ export function SessionScreen({
 
             <aside className="flex flex-col gap-4">
               <TrainerPanel
+                role={deck.meta.trainerRole}
                 phase={session.phase}
                 micState={session.micState}
                 micLevel={session.micLevel}

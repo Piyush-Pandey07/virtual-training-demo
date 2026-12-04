@@ -117,6 +117,11 @@ export interface ChatRequest {
   coveredSlideIds?: number[];
   /** What the session has learned about the trainee so far. */
   learner?: LearnerProfile;
+  /**
+   * For a narration: what was already heard of this slide before a question stopped it,
+   * when it cannot be picked up from the same sentence. The trainer carries on from there.
+   */
+  soFar?: string;
   /** What the trainer speaks in. Absent means English, as before there was a choice. */
   language?: SessionLanguage;
   /**

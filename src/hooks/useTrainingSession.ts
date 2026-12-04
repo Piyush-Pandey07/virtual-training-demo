@@ -333,6 +333,15 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
   /** The narration being spoken or held, and the slide the session has reached. */
   const narrationRef = useRef<Narration | null>(null);
   /**
+   * What was heard of each slide not yet taught, up to where a question stopped it.
+   *
+   * Kept apart from the held narration, which is lost when it broke off before it had all
+   * arrived. The slide is then written again, and with this the trainer carries on from
+   * where it stopped instead of starting the slide from its first line (item 10 of the 3
+   * December retest). Forgotten once the slide is taught, or asked for from the top.
+   */
+  const heardRef = useRef(new Map<number, string>());
+  /**
    * The slide being taught. Not always the one on screen: an answer moves the deck to the
    * slide it is about, and Next and carrying on go from here rather than from there.
    */
@@ -416,6 +425,8 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
       narration.rest = unheard;
       const said = sanitiseForSpeech(heard);
       if (said) {
+        const before = heardRef.current.get(narration.slideId);
+        heardRef.current.set(narration.slideId, before ? `${before} ${said}` : said);
         const entry = makeEntry('trainer', said, narration.slideId);
         transcriptRef.current = [...transcriptRef.current, entry];
         appendEntry(entry);
@@ -639,9 +650,15 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
         ahead !== null &&
         ahead.settled &&
         ahead.slideId === targetSlide &&
-        ahead.transcriptLength === transcriptRef.current.length
+        ahead.transcriptLength === transcriptRef.current.length &&
+        !heardRef.current.has(targetSlide)
           ? ahead
           : null;
+      // Part of this slide was heard before a question: what is written now carries on.
+      const soFar =
+        kind === 'narrate' && !coveredRef.current.includes(targetSlide)
+          ? heardRef.current.get(targetSlide)
+          : undefined;
       if (ahead && !usable) ahead.controller.abort();
 
       const body = JSON.stringify({
@@ -658,6 +675,7 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
         learner: learnerRef.current,
         language: languageRef.current,
         voice: chosenVoiceRef.current,
+        ...(soFar ? { soFar } : {}),
       });
 
       /**
@@ -872,6 +890,7 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
 
         // Where the server moved the deck, that slide is the one that was taught.
         const taughtSlide = navigatedTo ?? targetSlide;
+        if (kind === 'narrate') heardRef.current.delete(taughtSlide);
         if (kind === 'narrate' && !coveredRef.current.includes(taughtSlide)) {
           const next = [...coveredRef.current, taughtSlide].sort((a, b) => a - b);
           coveredRef.current = next;
@@ -1083,6 +1102,7 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
       }
       if (intent === 'repeat') {
         dropNarration();
+        heardRef.current.delete(teachingRef.current);
         teach(teachingRef.current);
         return;
       }
@@ -1344,6 +1364,7 @@ export function useTrainingSession(resume?: ResumeState | null): UseTrainingSess
   const repeatSlide = useCallback(() => {
     cancelCurrentTurn();
     dropNarration();
+    heardRef.current.delete(teachingRef.current);
     teach(teachingRef.current);
   }, [cancelCurrentTurn, dropNarration, teach]);
 

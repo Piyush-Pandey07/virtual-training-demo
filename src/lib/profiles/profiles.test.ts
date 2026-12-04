@@ -271,17 +271,21 @@ describe('for anybody the switch leaves out, nothing happens', () => {
       // 7cc636b0..., 22555da9... and 824995f2... for the three below.
       // Changed on 3 December 2026 for D-16, D-17 and item 9 of the UAT list: what the portal
       // does and the pass mark are stated, and the answer rules follow.
-      'f638ee9a2cee9fdec4be5ca5014b35a7d390a98df926e1e0705209d1d08ed81e',
+      // Changed on 4 December 2026 for one added rule only, after the retest heard "our
+      // customer records": the trainer is a visitor, not the trainee's colleague. Reverting
+      // that line, and the session length on the opening slide, reproduces f638ee9a...,
+      // a93e86a3... and ce2c5870... for the three below.
+      '948e5492c732ad3e4fa9046ca63be50a5e2f4841ed93bb7ae0e1f2d8ae8cfed1',
     );
     assert.equal(
       sha(buildSystemInstruction(deck, undefined, undefined, loaded)),
-      'a93e86a33677dc1a7343a2dbd0fe7c0acc9280553b5755c798a2253c5dac74c3',
+      '635e3e52de88141a0dc2bdb6a6612e4288f8073af7344e1daaf8c7f462b166f3',
     );
     assert.equal(
       sha(
         buildSystemInstruction(deck, undefined, { language: 'hi', speaksAs: 'feminine' }, loaded),
       ),
-      'ce2c5870425108dce130e58ca487f9d06c4b6d6a3aeb8e7d72eabf61d55dddc4',
+      '01a4d1fcbea7ee2485bac85b9a0e1ba9ac34febd7158335e8064b3d9d5ac75da',
     );
   });
 

@@ -22,6 +22,7 @@ import type { DeckRecord, DeckSlide } from '@/lib/deck-types';
 import { DEFAULT_DECK_ID, loadDeck } from '@/lib/decks/registry';
 import { classifyUtterance, isNavigationOnly } from '@/lib/intent';
 import { bestSlideForQuestion } from '@/lib/knowledge';
+import { mayMoveTo } from '@/lib/session-gate';
 import { sessionLanguage } from '@/lib/language';
 import { NumberGuard, isMeaning, notCoveredReply, restsOnNothing } from '@/lib/not-covered';
 import { keepToScript } from '@/lib/script';
@@ -224,6 +225,16 @@ export async function POST(request: Request) {
       )
     : [];
 
+  // What the trainee already heard of this slide before a question stopped it, sent when
+  // the slide has to be written again rather than picked up from the same sentence. The
+  // trainer then carries on from there instead of starting the slide from its first line
+  // (item 10 of the 3 December retest). Only for a slide not yet taught, and bounded like
+  // the history it comes beside.
+  const soFar =
+    kind === 'narrate' && !room && !coveredSlideIds.includes(slideId) && typeof body.soFar === 'string'
+      ? body.soFar.trim().slice(0, 4000)
+      : '';
+
   // The start of a session: a narration with nothing covered yet. Checked here and
   // only here, because a cap that read two documents before every sentence would tax
   // the thing it protects -- and because stopping somebody halfway through a deck
@@ -233,7 +244,7 @@ export async function POST(request: Request) {
   // is twice the spend.
   const startingASession = room
     ? room.session.status === 'scheduled'
-    : kind === 'narrate' && coveredSlideIds.length === 0;
+    : kind === 'narrate' && coveredSlideIds.length === 0 && !soFar;
   if (startingASession) {
     const verdict = await mayStartSession(gate.person.orgId);
     if (!verdict.allowed) {
@@ -295,33 +306,31 @@ export async function POST(request: Request) {
   } else if (kind === 'answer' && isNavigationOnly(question)) {
     const goingBack = classifyUtterance(question) === 'back';
     const target = slideId + (goingBack ? -1 : 1);
+    const slideIds = deck.slides.map((entry) => entry.id);
 
     if (target > totalSlides(deck) || classifyUtterance(question) === 'finish') {
       // They asked to move on from the last slide, or to finish, so close the session.
       effectiveKind = 'recap';
-    } else {
+    } else if (mayMoveTo(slideIds, coveredSlideIds, clampSlideId(deck, target))) {
       const clamped = clampSlideId(deck, target);
       effectiveKind = 'narrate';
       effectiveSlide = getSlide(deck, clamped) ?? slide;
       coercedNav = clamped === slideId ? null : clamped;
     }
-  } else if (kind === 'answer' && question) {
-    // A question whose subject lives on another slide moves the deck to it, so
-    // the trainee is looking at what they are being told about. This is decided
-    // here rather than by giving the model a navigation tool: Gemini does not emit
-    // speech in the same turn as a tool call, and every attempt to repair that
-    // with a second pass sometimes produced an acknowledgement instead of an
-    // answer. Deciding it from the knowledge base is deterministic, testable, and
-    // keeps the reply streaming from the first token.
-    const match = bestSlideForQuestion(deck, question, slideId);
-    if (match) {
-      const matched = getSlide(deck, match.slideId);
-      if (matched) {
-        effectiveSlide = matched;
-        coercedNav = match.slideId;
-      }
-    }
+    // Anything else would skip a slide not yet taught, which the screen refuses too
+    // ("Please finish the current slide first"), so it is answered where it was asked.
   }
+  // A question is answered on the slide it was asked on. It used to move the deck to the
+  // slide whose topics matched it best, forwards or back, and that let a question skip
+  // ahead past slides not yet taught, left the slide it landed on untaught, and made the
+  // slide that was interrupted start again from its first line (N1 of the 3 December
+  // retest). That slide is still found, and its material goes to the answer beside the
+  // material of the slide on screen: without it, a question in Hindi about reporting a
+  // phishing email was answered as not covered, in two of three tries.
+  const aboutSlide =
+    !room && effectiveKind === 'answer' && question
+      ? getSlide(deck, bestSlideForQuestion(deck, question, slideId)?.slideId ?? slideId)
+      : undefined;
 
   const history = parseHistory(deck, body.history);
   const learner = parseLearner(deck, body.learner);
@@ -338,6 +347,12 @@ export async function POST(request: Request) {
             slide: turnSlide,
             history,
             question: turnKind === 'answer' ? question : undefined,
+            ...(turnKind === 'narrate' && soFar && turnSlide.id === slideId
+              ? { carryOnFrom: soFar }
+              : {}),
+            ...(turnKind === 'answer' && aboutSlide && aboutSlide.id !== turnSlide.id
+              ? { aboutSlide }
+              : {}),
             glossary,
             coveredSlideIds,
             learner,
@@ -421,7 +436,10 @@ export async function POST(request: Request) {
         send({
           type: 'nav',
           slideId: coercedNav,
-          reason: 'The trainee asked to move, so the deck was advanced.',
+          reason:
+            coercedNav < slideId
+              ? 'The trainee asked to go back, so the deck went back a slide.'
+              : 'The trainee asked to move on, so the deck went on a slide.',
         });
       }
 
