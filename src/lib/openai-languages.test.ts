@@ -488,7 +488,10 @@ describe('the trainer speaking each OpenAI language', () => {
       // Reverting that one line reproduces 3628410e...
       // Changed on 3 December 2026 for D-16, D-17 and the answer rules of the UAT list, and
       // again the same day for the "meaning" source line.
-      'a5dad2cc3996da69ba721e24130b4f2a7755f347a89af319e09c6760c5a472d6',
+      // Changed on 4 December 2026 for two sentences of the retest only: the trainer is a
+      // visitor rather than the trainee's colleague, and the opening slide gives the
+      // session's real length. Reverting those two reproduces a5dad2cc...
+      '80d06b055faeefc256c7722952e4b5c6d6009cdd2dc453ef8f7fac356f12b9ac',
     );
   });
 });

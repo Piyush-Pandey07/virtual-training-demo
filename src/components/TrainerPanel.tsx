@@ -59,6 +59,18 @@ interface TrainerPanelProps {
   held?: 'waiting' | 'stopped' | null;
   /** The trainee has muted their microphone. */
   muted?: boolean;
+  /** What kind of trainer this deck has, as its details give it: "an information security trainer". */
+  role?: string;
+}
+
+/**
+ * The deck's trainer role as a label beside the name. It was fixed to "Information
+ * security trainer" and so read that way on every deck, the data centre one included
+ * (3 December retest).
+ */
+export function roleLabel(role: string | undefined): string {
+  const bare = (role ?? '').trim().replace(/^(a|an|the)\s+/i, '');
+  return bare ? bare.charAt(0).toUpperCase() + bare.slice(1) : 'Trainer';
 }
 
 /**
@@ -82,6 +94,7 @@ export function TrainerPanel({
   paused,
   held = null,
   muted = false,
+  role,
 }: TrainerPanelProps) {
   const status = statusFor(phase, micState, transcribing, paused, held, muted);
   const listening = phase === 'listening' && micState === 'live';
@@ -108,7 +121,7 @@ export function TrainerPanel({
         <div className="min-w-0 flex-1">
           <p className="text-mist text-sm font-semibold">
             {TRAINER_NAME}
-            <span className="text-muted ml-2 font-normal">Information security trainer</span>
+            <span className="text-muted ml-2 font-normal">{roleLabel(role)}</span>
           </p>
 
           <p className={`mt-0.5 flex items-center gap-1.5 text-sm ${status.tone}`}>

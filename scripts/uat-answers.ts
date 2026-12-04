@@ -14,9 +14,9 @@ import { GoogleGenAI } from '@google/genai';
 import { ANSWER_THINKING_BUDGET, GEMINI_ANSWER_MODEL } from '../src/lib/config';
 import { SourceLineFilter } from '../src/lib/answer-source';
 import { getSlide } from '../src/lib/deck';
+import { bestSlideForQuestion } from '../src/lib/knowledge';
 import type { DeckRecord } from '../src/lib/deck-types';
 import { ISMS_DECK } from '../src/lib/decks/isms';
-import { bestSlideForQuestion } from '../src/lib/knowledge';
 import { NumberGuard, isMeaning, notCoveredReply, restsOnNothing } from '../src/lib/not-covered';
 import { keepToScript } from '../src/lib/script';
 import {
@@ -197,8 +197,11 @@ const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY ?? '' });
 
 async function ask(test: Case): Promise<{ text: string; first: number; source: string | null }> {
   const deck = test.deck ?? ISMS_DECK;
-  const match = test.room ? null : bestSlideForQuestion(deck, test.question, 3);
-  const slide = getSlide(deck, match?.slideId ?? 3)!;
+  // Answered on the slide it was asked on, with the slide it is about beside it, as the
+  // chat route now does (N1, 4 December).
+  const slide = getSlide(deck, 3)!;
+  const about = test.room ? undefined : bestSlideForQuestion(deck, test.question, 3);
+  const aboutSlide = about ? getSlide(deck, about.slideId) : undefined;
   const spoken = { language: test.language ?? ('en' as const) };
   const attendees = ['Asha', 'Ravi'];
   const references = test.paper ? paper : undefined;
@@ -223,6 +226,7 @@ async function ask(test: Case): Promise<{ text: string; first: number; source: s
         question: test.question,
         coveredSlideIds: [1, 2, 3],
         language: spoken.language,
+        ...(aboutSlide ? { aboutSlide } : {}),
       });
 
   const started = Date.now();
