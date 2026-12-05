@@ -230,10 +230,12 @@ export async function POST(request: Request) {
   // trainer then carries on from there instead of starting the slide from its first line
   // (item 10 of the 3 December retest). Only for a slide not yet taught, and bounded like
   // the history it comes beside.
+  // The same for a trainer-led explanation the facilitator stopped part way (5 December).
+  const carriesOn = room
+    ? facilitated?.turn === 'explain'
+    : kind === 'narrate' && !coveredSlideIds.includes(slideId);
   const soFar =
-    kind === 'narrate' && !room && !coveredSlideIds.includes(slideId) && typeof body.soFar === 'string'
-      ? body.soFar.trim().slice(0, 4000)
-      : '';
+    carriesOn && typeof body.soFar === 'string' ? body.soFar.trim().slice(0, 4000) : '';
 
   // The start of a session: a narration with nothing covered yet. Checked here and
   // only here, because a cap that read two documents before every sentence would tax
@@ -375,6 +377,7 @@ export async function POST(request: Request) {
                 history,
                 turn: facilitated!.turn,
                 question: facilitated!.turn === 'answer' ? question : undefined,
+                ...(facilitated!.turn === 'explain' && soFar ? { carryOnFrom: soFar } : {}),
                 askedBy: room.askedBy,
                 attendees: room.attendees,
                 language,

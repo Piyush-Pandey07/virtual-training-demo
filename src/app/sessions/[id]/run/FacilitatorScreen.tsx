@@ -31,6 +31,7 @@ import { useTtsPlayer } from '@/hooks/useTtsPlayer';
 import { getClientSlide } from '@/lib/deck';
 import { useDeck } from '@/lib/deck-context';
 import { FAILURE_MESSAGES, describeFailure, readFailure } from '@/lib/failures/codes';
+import { sanitiseForSpeech } from '@/lib/speech';
 import { TRAINER_NAME } from '@/lib/trainer';
 import { earlyStartQuestion } from '@/lib/training/confirmations';
 import {
@@ -101,6 +102,17 @@ export function FacilitatorScreen({
 
   const historyRef = useRef<HistoryTurn[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  /**
+   * What the room heard of each slide's explanation before the facilitator took control
+   * back, so that Explain carries on from there rather than starting the slide again, as a
+   * one-to-one session does after a question (5 December retest). Forgotten once a slide's
+   * explanation is heard to the end.
+   */
+  const heardRef = useRef(new Map<number, string>());
+  /** The explanation being given, until it ends or is stopped. */
+  const explainingRef = useRef<{ slideId: number; stopped: boolean; heard: string } | null>(
+    null,
+  );
   const slideRef = useRef(slideId);
   useEffect(() => {
     slideRef.current = slideId;
@@ -130,6 +142,20 @@ export function FacilitatorScreen({
 
   /** Takes control back at once: the trainer stops mid-word and the microphone closes. */
   const takeBack = useCallback(() => {
+    // Read before the player is stopped, which forgets what it has played.
+    const explaining = explainingRef.current;
+    if (explaining) {
+      explainingRef.current = null;
+      explaining.stopped = true;
+      explaining.heard = sanitiseForSpeech(ttsRef.current.progress().heard);
+      if (explaining.heard) {
+        const before = heardRef.current.get(explaining.slideId);
+        heardRef.current.set(
+          explaining.slideId,
+          before ? `${before} ${explaining.heard}` : explaining.heard,
+        );
+      }
+    }
     abortRef.current?.abort();
     abortRef.current = null;
     ttsRef.current.interrupt();
@@ -144,6 +170,10 @@ export function FacilitatorScreen({
       const controller = new AbortController();
       abortRef.current = controller;
       setFloor('thinking');
+      const explaining =
+        turn === 'explain' ? { slideId: slideRef.current, stopped: false, heard: '' } : null;
+      explainingRef.current = explaining;
+      const soFar = explaining ? heardRef.current.get(explaining.slideId) : undefined;
       await ttsRef.current.unlock();
 
       let spoken = '';
@@ -159,6 +189,7 @@ export function FacilitatorScreen({
             question,
             language: 'en',
             facilitated: { sessionId, turn, ...(askedBy ? { askedBy } : {}) },
+            ...(soFar ? { soFar } : {}),
           }),
           signal: controller.signal,
         });
@@ -191,16 +222,25 @@ export function FacilitatorScreen({
         }
         ttsRef.current.flush();
         await ttsRef.current.waitUntilDone();
+        // Heard to the end: the next Explain on this slide starts it afresh.
+        if (explaining && !explaining.stopped) heardRef.current.delete(explaining.slideId);
       } catch (caught) {
         if ((caught as Error).name !== 'AbortError') setError(FAILURE_MESSAGES.connection);
       } finally {
-        if (spoken.trim()) {
+        if (explainingRef.current === explaining) explainingRef.current = null;
+        // A stopped explanation is remembered as far as the room heard it, not as written.
+        const said = explaining?.stopped ? explaining.heard : spoken.trim();
+        if (said) {
           historyRef.current = [
             ...historyRef.current,
             ...(question
               ? [{ speaker: 'trainee' as const, text: question, slideId: slideRef.current }]
               : []),
-            { speaker: 'trainer' as const, text: spoken.trim(), slideId: slideRef.current },
+            {
+              speaker: 'trainer' as const,
+              text: said,
+              slideId: explaining?.slideId ?? slideRef.current,
+            },
           ].slice(-12);
         }
         if (abortRef.current === controller) {

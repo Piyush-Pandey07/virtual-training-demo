@@ -1402,6 +1402,11 @@ export function buildFacilitatedTurnPrompt(args: {
   language?: SessionLanguage;
   /** As for `buildTurnPrompt`. */
   glossary?: readonly GlossaryEntry[];
+  /**
+   * Explain only: what the room already heard of this slide before the facilitator took
+   * control back. Absent for every other hand-over, whose prompt is then unchanged.
+   */
+  carryOnFrom?: string;
 }): string {
   const { deck, slide, history, turn, question, askedBy, attendees } = args;
   const knowledge = renderKnowledge(
@@ -1444,6 +1449,23 @@ The facilitator has handed over to you to greet the group. In three or four sent
     engage: `YOUR TASK
 The facilitator has handed over to you for an engagement question. Ask the group one short, friendly question about this slide that gets people thinking or sharing their own experience, in one or two sentences. Then stop: the facilitator will take the answers.`,
   };
+
+  // An explanation the facilitator stopped part way is carried on from where it stopped
+  // when they hand back to it, as a one-to-one session is after a question. It used to
+  // start the slide again from its opening line (5 December retest).
+  if (turn === 'explain' && args.carryOnFrom) {
+    const said = args.carryOnFrom.split(/\s+/).filter(Boolean).length;
+    const left = Math.max(40, spokenWordBudget(slide) - said);
+    tasks.explain = `WHAT YOU HAD ALREADY SAID OF THIS SLIDE
+You were explaining this slide to the group when the facilitator took control back. Before that, the room heard this much of it:
+"${args.carryOnFrom}"
+
+YOUR TASK
+The facilitator has handed back to you. Carry on explaining this slide from where you stopped. Do not start the slide again, do not repeat what the room has already heard, and do not welcome anybody. Open with a few words that bring the group back, such as "Picking up where we were", then go on with the next point you had not reached. ${VISITOR_VOICE} Finish with a short line handing back to the facilitator.
+
+LENGTH
+Roughly ${left} words, and no more than ${Math.round(left * 1.25)}. That is what is left of the time this slide has.`;
+  }
 
   // Only when explaining: the plan's section says what the slide is for, which an answer
   // to somebody's question does not need.
