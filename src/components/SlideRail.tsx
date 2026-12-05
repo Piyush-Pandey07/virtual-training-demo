@@ -8,13 +8,26 @@ interface SlideRailProps {
   coveredIds: number[];
   onSelect: (id: number) => void;
   disabled: boolean;
+  /**
+   * Whether slides not yet taught are closed. True for a one-to-one session, where the
+   * trainee cannot skip ahead. False for the facilitator, who runs the room and may go to
+   * any slide: their chips were labelled "Please finish the current slide first" while
+   * moving freely (4 December retest).
+   */
+  gated?: boolean;
 }
 
 /**
  * Progress through the deck, and a way to jump. Covered slides are marked so the
  * trainee can see how much is left and revisit anything already taught.
  */
-export function SlideRail({ currentId, coveredIds, onSelect, disabled }: SlideRailProps) {
+export function SlideRail({
+  currentId,
+  coveredIds,
+  onSelect,
+  disabled,
+  gated = true,
+}: SlideRailProps) {
   const deck = useDeck();
   const ids = deck.slides.map((slide) => slide.id);
 
@@ -23,7 +36,7 @@ export function SlideRail({ currentId, coveredIds, onSelect, disabled }: SlideRa
       {deck.slides.map((slide) => {
         const isCurrent = slide.id === currentId;
         // Still pressable, so that pressing it says why it does not move.
-        const closed = !mayMoveTo(ids, coveredIds, slide.id);
+        const closed = gated && !mayMoveTo(ids, coveredIds, slide.id);
         const isCovered = coveredIds.includes(slide.id);
 
         return (

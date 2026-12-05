@@ -324,6 +324,7 @@ export function FacilitatorScreen({
             coveredIds={[]}
             onSelect={(id) => move(id)}
             disabled={false}
+            gated={false}
           />
           <div className="flex gap-2">
             <button

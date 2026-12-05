@@ -36,6 +36,12 @@ export function normalise(text: string): string {
   return ` ${text
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
+    // One spelling of centre, so that a question asking about "data centres" reaches a
+    // deck that says "data centers" and the other way about. The data centre deck is
+    // written in American spelling and trainees ask in British; "How many data centres
+    // are there in India?" missed every India topic and matched slide 7 instead (4
+    // December retest).
+    .replace(/\bcentre(s|d)?\b/g, 'center$1')
     .trim()} `;
 }
 

@@ -5,6 +5,7 @@ import { describe, it } from 'node:test';
 import { roleLabel } from '../components/TrainerPanel';
 import { estimatedMinutes, getSlide } from './deck';
 import { ISMS_DECK } from './decks/isms';
+import { normalise } from './knowledge';
 import { buildTurnPrompt } from './trainer-prompt';
 
 /** What the 3 December retest of build 2475b9f sent back. */
@@ -103,5 +104,42 @@ describe('small things the retest noticed', () => {
     });
     assert.ok(opening.includes(`about ${estimatedMinutes(ISMS_DECK)} minutes`));
     assert.match(opening, /never call it an hour/);
+  });
+});
+
+describe('what the 5 December retest of build 4902555 sent back', () => {
+  it("leaves the facilitator's slide chips open, and the trainee's gated", () => {
+    const rail = readFileSync('src/components/SlideRail.tsx', 'utf8');
+    assert.match(rail, /const closed = gated && !mayMoveTo\(/);
+    assert.match(rail, /gated = true,/);
+    const run = readFileSync('src/app/sessions/[id]/run/FacilitatorScreen.tsx', 'utf8');
+    assert.match(run, /<SlideRail[\s\S]*?gated=\{false\}/);
+    const own = readFileSync('src/app/session/SessionScreen.tsx', 'utf8');
+    assert.doesNotMatch(own, /gated=\{false\}/);
+  });
+
+  it('names a deck with no named owner by its title alone in the tab', () => {
+    const page = readFileSync('src/app/session/page.tsx', 'utf8');
+    assert.match(page, /owner\.toLowerCase\(\) !== 'your organisation'/);
+  });
+
+  it('tells every narration to retell examples as the organisation’s, not its own', () => {
+    for (const carryOnFrom of [undefined, 'They heard this much.']) {
+      const prompt = buildTurnPrompt({
+        deck: ISMS_DECK,
+        kind: 'narrate',
+        slide: getSlide(ISMS_DECK, 2)!,
+        history: [],
+        coveredSlideIds: [1],
+        ...(carryOnFrom ? { carryOnFrom } : {}),
+      });
+      assert.match(prompt, /never "our" or "we" for the organisation/);
+    }
+  });
+
+  it('reads "centres" and "centers" as one word when matching a question', () => {
+    assert.equal(normalise('How many data centres are there?'), normalise('How many data centers are there?'));
+    assert.equal(normalise('a centre'), ' a center ');
+    assert.equal(normalise('concentrated'), ' concentrated ');
   });
 });

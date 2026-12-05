@@ -25,6 +25,20 @@ import { connectionFailure, readFailure, type Failure } from '../failures/codes'
  */
 export const SPEECH_TIMEOUT_MS = 12_000;
 
+/**
+ * How long the audio may stop arriving, once it has started, before it is asked again.
+ *
+ * In the 4 December retest about one /api/tts request in seven sent its headers after
+ * about 1.4 s, then nothing more, and was only given up at the twelve second deadline:
+ * answers took 12 to 23 s to be heard, and once a slide took 97 s. A sentence arrives
+ * whole in well under a second once it has begun, so four seconds of nothing is a stall,
+ * not a slow link, and asking again then is what a retry takes 7 to 9 s to do today.
+ */
+export const SPEECH_STALL_MS = 4000;
+
+/** A stalled request is asked again almost at once: the next one usually comes back. */
+export const SPEECH_STALL_RETRY_MS = 250;
+
 /** One request and one retry, then the player pauses and keeps trying on its own. */
 export const SPEECH_ATTEMPTS = 2;
 
@@ -75,6 +89,63 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 const DEFAULT_DEPS: FetchDeps = { fetch: (...args) => fetch(...args), sleep };
 
+/** Thrown inside a read when the audio stopped arriving, so the attempt can say so. */
+class Stalled extends Error {}
+
+/**
+ * Reads a response body to the end, giving each piece to `onPiece`, and gives up with
+ * `Stalled` if nothing arrives for SPEECH_STALL_MS. `abort` cancels the request.
+ */
+async function readWatched(
+  body: ReadableStream<Uint8Array>,
+  abort: () => void,
+  onPiece: (piece: Uint8Array) => void,
+): Promise<void> {
+  const reader = body.getReader();
+  let stalled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const watch = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      stalled = true;
+      abort();
+      void reader.cancel().catch(() => undefined);
+    }, SPEECH_STALL_MS);
+  };
+  try {
+    watch();
+    for (;;) {
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        if (stalled) throw new Stalled();
+        throw error;
+      }
+      if (stalled) throw new Stalled();
+      if (chunk.done) return;
+      if (chunk.value && chunk.value.byteLength > 0) {
+        watch();
+        onPiece(chunk.value);
+      }
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The pieces of a body, joined, for a format that has to be whole before it is decoded. */
+function joined(pieces: Uint8Array[]): ArrayBuffer {
+  const total = pieces.reduce((sum, piece) => sum + piece.byteLength, 0);
+  const whole = new Uint8Array(total);
+  let at = 0;
+  for (const piece of pieces) {
+    whole.set(piece, at);
+    at += piece.byteLength;
+  }
+  return whole.buffer;
+}
+
 /** One attempt, bounded by the deadline as well as by whoever may cancel it. */
 async function attempt(
   body: SpeechBody,
@@ -103,11 +174,21 @@ async function attempt(
         kind: `http-${response.status}`,
       };
     }
-    const bytes = await response.arrayBuffer();
+    let bytes: ArrayBuffer;
+    if (response.body) {
+      const pieces: Uint8Array[] = [];
+      await readWatched(response.body, () => deadline.abort(), (piece) => pieces.push(piece));
+      bytes = joined(pieces);
+    } else {
+      bytes = await response.arrayBuffer();
+    }
     const format = response.headers.get('Content-Type')?.includes('audio/mpeg') ? 'mp3' : 'pcm';
     return { ok: true, bytes, format };
-  } catch {
+  } catch (error) {
     if (signal.aborted) return { ok: false, aborted: true };
+    if (error instanceof Stalled) {
+      return { ok: false, aborted: false, failure: connectionFailure(), kind: 'stall' };
+    }
     // Our deadline, or the network. Either way nothing came back, and from the
     // trainee's side both are the connection.
     const kind = deadline.signal.aborted ? 'timeout' : 'network';
@@ -133,7 +214,8 @@ export async function fetchSpeech(
   for (let tries = 0; tries < SPEECH_ATTEMPTS; tries += 1) {
     if (tries > 0) {
       const asked = !result.ok && !result.aborted ? result.failure.retryAfter : undefined;
-      const wait = asked ? asked * 1000 : SPEECH_RETRY_DELAY_MS;
+      const stalled = !result.ok && !result.aborted && result.kind === 'stall';
+      const wait = asked ? asked * 1000 : stalled ? SPEECH_STALL_RETRY_MS : SPEECH_RETRY_DELAY_MS;
       // A long wait the server asked for is the player's to take, visibly, not this
       // function's to sit through in silence.
       if (wait > MAX_INLINE_WAIT_MS) return result;
@@ -210,18 +292,20 @@ export async function streamSpeech(
       // Not PCM after all: nothing here can play it piece by piece.
       return { ok: false, aborted: false, failure: connectionFailure(), kind: 'not-pcm', received };
     }
-    const reader = response.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value && value.byteLength > 0) {
-        received += value.byteLength;
-        onPiece(value);
-      }
-    }
+    await readWatched(
+      response.body,
+      () => deadline.abort(),
+      (piece) => {
+        received += piece.byteLength;
+        onPiece(piece);
+      },
+    );
     return { ok: true, received };
-  } catch {
+  } catch (error) {
     if (signal.aborted) return { ok: false, aborted: true, received };
+    if (error instanceof Stalled) {
+      return { ok: false, aborted: false, failure: connectionFailure(), kind: 'stall', received };
+    }
     const kind = deadline.signal.aborted ? 'timeout' : 'network';
     return { ok: false, aborted: false, failure: connectionFailure(), kind, received };
   } finally {
