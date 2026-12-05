@@ -491,7 +491,10 @@ describe('the trainer speaking each OpenAI language', () => {
       // Changed on 4 December 2026 for two sentences of the retest only: the trainer is a
       // visitor rather than the trainee's colleague, and the opening slide gives the
       // session's real length. Reverting those two reproduces a5dad2cc...
-      '80d06b055faeefc256c7722952e4b5c6d6009cdd2dc453ef8f7fac356f12b9ac',
+      // Changed on 5 December 2026 for one sentence in every narration only, after the
+      // retest still heard "our customer databases" on slide 2: examples are retold as the
+      // organisation's. Reverting that sentence reproduces 80d06b05...
+      'fcd88656097672c27e418750235134726502edaa3d480ecc56167c302278c68d',
     );
   });
 });

@@ -983,6 +983,17 @@ export const SHORT_OPENING =
   'Open with a short sentence of under eight words, never a recap such as "So, we have just covered...", then link from what came before.';
 
 /**
+ * The trainer is a visitor to the trainee's organisation, said in every narration.
+ *
+ * The rule in the system instruction put answers right, and narration still said "If our
+ * customer databases go down" and "Our market analysis team" on two slides of the data
+ * centre deck (4 December retest): the slide's own examples are written from inside a
+ * company, and a narration retells them. Said beside the task, where it is read with them.
+ */
+const VISITOR_VOICE =
+  'Retell any example from the slide as their organisation\'s, not yours: say "your customer databases" and "a market analysis team", never "our" or "we" for the organisation.';
+
+/**
  * The rest of a slide that a question stopped part way through.
  *
  * Usually the narration is kept and picked up from the sentence it stopped in, with
@@ -1024,7 +1035,7 @@ You were teaching this slide when the trainee stopped you with a question, and y
 "${heard}"
 
 YOUR TASK
-Carry on teaching this slide from where you stopped. Do not start the slide again, do not repeat what they have already heard, and do not welcome them or introduce yourself again. Open with a few words that bring them back, such as "Back to where we were", then go on with the next point you had not reached. Make at least one point concrete if you have not already. End by handing the conversation back.
+Carry on teaching this slide from where you stopped. Do not start the slide again, do not repeat what they have already heard, and do not welcome them or introduce yourself again. Open with a few words that bring them back, such as "Back to where we were", then go on with the next point you had not reached. Make at least one point concrete if you have not already. ${VISITOR_VOICE} End by handing the conversation back.
 
 LENGTH
 Write roughly ${left} words, and not more than ${Math.round(left * 1.25)}. That is what is left of the time this slide has.`;
@@ -1163,7 +1174,7 @@ Set them at ease while you do it. Say in your own words that they can stop you w
         : ''
     }
 
-Teach from your expertise, not from the slide text. Make at least one point concrete with an example. ${
+Teach from your expertise, not from the slide text. Make at least one point concrete with an example. ${VISITOR_VOICE} ${
       endsAModule(deck, slide)
         ? 'This slide closes a module, so end with one short, friendly engagement question that gets them thinking about what the module meant for their own work.'
         : 'End by handing the conversation back.'
@@ -1391,6 +1402,11 @@ export function buildFacilitatedTurnPrompt(args: {
   language?: SessionLanguage;
   /** As for `buildTurnPrompt`. */
   glossary?: readonly GlossaryEntry[];
+  /**
+   * Explain only: what the room already heard of this slide before the facilitator took
+   * control back. Absent for every other hand-over, whose prompt is then unchanged.
+   */
+  carryOnFrom?: string;
 }): string {
   const { deck, slide, history, turn, question, askedBy, attendees } = args;
   const knowledge = renderKnowledge(
@@ -1433,6 +1449,23 @@ The facilitator has handed over to you to greet the group. In three or four sent
     engage: `YOUR TASK
 The facilitator has handed over to you for an engagement question. Ask the group one short, friendly question about this slide that gets people thinking or sharing their own experience, in one or two sentences. Then stop: the facilitator will take the answers.`,
   };
+
+  // An explanation the facilitator stopped part way is carried on from where it stopped
+  // when they hand back to it, as a one-to-one session is after a question. It used to
+  // start the slide again from its opening line (5 December retest).
+  if (turn === 'explain' && args.carryOnFrom) {
+    const said = args.carryOnFrom.split(/\s+/).filter(Boolean).length;
+    const left = Math.max(40, spokenWordBudget(slide) - said);
+    tasks.explain = `WHAT YOU HAD ALREADY SAID OF THIS SLIDE
+You were explaining this slide to the group when the facilitator took control back. Before that, the room heard this much of it:
+"${args.carryOnFrom}"
+
+YOUR TASK
+The facilitator has handed back to you. Carry on explaining this slide from where you stopped. Do not start the slide again, do not repeat what the room has already heard, and do not welcome anybody. Open with a few words that bring the group back, such as "Picking up where we were", then go on with the next point you had not reached. ${VISITOR_VOICE} Finish with a short line handing back to the facilitator.
+
+LENGTH
+Roughly ${left} words, and no more than ${Math.round(left * 1.25)}. That is what is left of the time this slide has.`;
+  }
 
   // Only when explaining: the plan's section says what the slide is for, which an answer
   // to somebody's question does not need.

@@ -3,7 +3,13 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
 import { FAILURE_MESSAGES } from '../failures/codes';
-import { fetchSpeech, stallRetryDelayMs, streamSpeech, type FetchDeps } from './fetch-speech';
+import {
+  SPEECH_STALL_RETRY_MS,
+  fetchSpeech,
+  stallRetryDelayMs,
+  streamSpeech,
+  type FetchDeps,
+} from './fetch-speech';
 
 /**
  * Fetching a sentence on a connection that may not hold (AI-10).
@@ -237,5 +243,41 @@ describe('the opening sentence fetched ahead (AI-44)', () => {
       player,
       /preloadOpening = useCallback\(\s*\(fullText: string\) => \{\s*if \(pacedToPlayback/,
     );
+  });
+});
+
+/** Audio that starts and then stops arriving, with the connection left open. */
+const stalls = async () =>
+  new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+      },
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/octet-stream' } },
+  );
+
+describe('audio that stops arriving part way (D-21, 4 December retest)', () => {
+  it('is asked again soon after it stops, not at the twelve second deadline', async () => {
+    const fake = deps([stalls, audio('application/octet-stream')]);
+    const started = Date.now();
+    const result = await fetchSpeech({ text: 'Hello.' }, new AbortController().signal, fake);
+    assert.ok(result.ok);
+    assert.equal(fake.calls.length, 2);
+    assert.deepEqual(fake.slept, [SPEECH_STALL_RETRY_MS]);
+    assert.ok(Date.now() - started < 8000);
+  });
+
+  it('ends the streamed opening with what arrived, so the player can carry on', async () => {
+    const pieces: number[] = [];
+    const result = await streamSpeech(
+      { text: 'Hello.' },
+      new AbortController().signal,
+      (piece) => pieces.push(piece.byteLength),
+      deps([stalls]),
+    );
+    assert.ok(!result.ok && !result.aborted && result.kind === 'stall');
+    assert.equal(result.received, 4);
+    assert.deepEqual(pieces, [4]);
   });
 });

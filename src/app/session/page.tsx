@@ -49,7 +49,11 @@ export async function generateMetadata({ searchParams }: SessionPageProps): Prom
   const { meta } = stored.record;
   // A draft says so in the tab as well as on the page, since a tab is often all
   // somebody sees of a link they were sent.
-  const title = `${meta.title} | ${meta.owner}`;
+  // An uploaded deck whose owner was never named carries the stand-in "your organisation",
+  // which read as "Introduction to Data Centers | your organisation" in the tab (4 December
+  // retest). Such a deck is named by its title alone.
+  const owner = meta.owner.trim();
+  const title = owner && owner.toLowerCase() !== 'your organisation' ? `${meta.title} | ${owner}` : meta.title;
   return { title: stored.status === 'published' ? title : `Draft: ${title}` };
 }
 
